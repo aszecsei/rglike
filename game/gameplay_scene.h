@@ -3,12 +3,10 @@
 #include <engine/scene.h>
 #include <engine/world.h>
 #include <engine/character_data.h>
-#include <engine/ui/inventory_panel.h>
-#include <entt/entt.hpp>
+#include <engine/ui/modal.h>
 #include <ftxui/component/component.hpp>
 #include <cstdint>
 #include <memory>
-#include <vector>
 
 class GameplayScene : public engine::Scene {
 public:
@@ -26,11 +24,8 @@ private:
     void setup_ui();
     void add_initial_log_messages();
 
-    // Inventory interaction. The modal short-circuits world-panel key handling
-    // while open; the scene's CatchEvent layer dispatches the keystroke and
-    // closes the modal on completion.
-    void open_pickup_choice();
-    bool handle_modal_event(const ftxui::Event& event);
+    // Carry out what a modal, or an attempt to open one, asked for.
+    void apply_modal_result(engine::ui::ModalResult result);
 
     engine::CharacterCreationData character_data_;
     // Drives both town generation and the world's RNG, and is logged so a
@@ -41,12 +36,6 @@ private:
     int log_width_ = 30;
     int stats_width_ = 28;
 
-    engine::ui::InventoryModalKind modal_kind_ = engine::ui::InventoryModalKind::None;
-    std::vector<entt::entity> pickup_choices_;
-
-    // When EquipChoice selects a ring and both ring slots are full, the
-    // modal pivots to RingSlotChoice and we remember which bag letter the
-    // player chose so the follow-up keystroke can re-queue EquipAction
-    // with the resolved ring slot.
-    char pending_equip_letter_ = 0;
+    // Takes all input while set.
+    std::unique_ptr<engine::ui::Modal> modal_;
 };

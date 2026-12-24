@@ -1,6 +1,7 @@
 #include <engine/action.h>
 #include <engine/builders/town_builder.h>
 #include <engine/engine.h>
+#include <engine/ui/inventory_panel.h>
 #include <engine/world.h>
 #include <spdlog/sinks/basic_file_sink.h>
 
@@ -16,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 namespace {
 
@@ -428,6 +430,112 @@ void lua_stat_tables() {
     check(partial->base_stats->get_max_resource(engine::ResourcePool::HEALTH) == 300, "mob health follows its stats");
 }
 
+void inventory_modals() {
+    namespace ui = engine::ui;
+    using ActionPtr = std::unique_ptr<engine::Action>;
+    using ModalPtr = std::unique_ptr<ui::Modal>;
+
+    engine::GameData data;
+    data.items.register_item("ring", make_item("ring", engine::ItemSlotKind::RING));
+    engine::Item gem;
+    gem.id = "gem";
+    gem.name = "gem";
+    data.items.register_item("gem", gem);
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
+    auto& registry = world.get_registry();
+    const auto player = world.get_player_entity();
+    auto& inv = registry.emplace<engine::InventoryComponent>(player);
+    auto& equip = registry.emplace<engine::EquipmentComponent>(player);
+
+    // Each step returns the modal it opens, or null if the result is another kind.
+    const auto opened = [](ui::ModalResult result) {
+        auto* modal = std::get_if<ModalPtr>(&result);
+        return modal ? std::move(*modal) : ModalPtr{};
+    };
+    const auto press = [&](ui::Modal& modal, char key) {
+        return modal.on_event(world, ftxui::Event::Character(key));
+    };
+    const auto run = [&](ui::ModalResult result) {
+        auto* action = std::get_if<ActionPtr>(&result);
+        check(action != nullptr, "the key runs an action");
+        if (action) world.apply_player_action(std::move(*action));
+    };
+    const auto stays_open = [&](ui::Modal& modal, char key) {
+        return std::holds_alternative<ui::StayOpen>(press(modal, key));
+    };
+
+    // Nothing to act on.
+    check(std::holds_alternative<ui::Close>(ui::open_drop(world)), "an empty bag has nothing to drop");
+    check(std::holds_alternative<ui::Close>(ui::open_pickup(world)), "a bare tile has nothing to pick up");
+    check(std::holds_alternative<ui::Close>(ui::open_unequip(world)), "nothing is worn");
+    world.give_item_to(player, "gem");
+    check(std::holds_alternative<ui::Close>(ui::open_equip(world)), "a gem can't be equipped");
+
+    // One item is picked up at once; several need a choice.
+    const auto pos = world.get_player_position();
+    world.spawn_ground_item("ring", pos.x, pos.y);
+    run(ui::open_pickup(world));
+    check(inv.slots.size() == 2, "a lone item is picked up without a modal");
+    world.spawn_ground_item("ring", pos.x, pos.y);
+    world.spawn_ground_item("ring", pos.x, pos.y);
+    const auto pickup = opened(ui::open_pickup(world));
+    if (!pickup) {
+        check(false, "several items open the pickup modal");
+        return;
+    }
+    check(stays_open(*pickup, 'c'), "an unknown pickup letter is ignored");
+    run(press(*pickup, 'b'));
+    run(ui::open_pickup(world));
+    check(inv.slots.size() == 4, "all rings are in the bag");
+
+    // The gem is a, the rings are b, c and d. The third ring needs a slot.
+    for (const char letter : {'b', 'c'}) {
+        const auto modal = opened(ui::open_equip(world));
+        if (!modal) {
+            check(false, "the equip modal opens");
+            return;
+        }
+        check(stays_open(*modal, 'a'), "an item that can't be equipped is ignored");
+        run(press(*modal, letter));
+    }
+    check(equip.slots.size() == 2, "both ring slots are full");
+    const auto third = inv.slots.back().unique_item;
+    const auto equip_modal = opened(ui::open_equip(world));
+    if (!equip_modal) {
+        check(false, "the equip modal opens");
+        return;
+    }
+    const auto ring_modal = opened(press(*equip_modal, 'd'));
+    if (!ring_modal) {
+        check(false, "a third ring opens the ring slot modal");
+        return;
+    }
+    check(stays_open(*ring_modal, '3'), "an unknown ring slot is ignored");
+    run(press(*ring_modal, '2'));
+    check(equip.slots.at(engine::EquipmentSlot::RING_2) == third, "the chosen ring slot is replaced");
+
+    const auto unequip = opened(ui::open_unequip(world));
+    if (!unequip) {
+        check(false, "the unequip modal opens");
+        return;
+    }
+    check(stays_open(*unequip, 'c'), "an unknown unequip letter is ignored");
+    run(press(*unequip, 'b'));
+    check(!equip.slots.contains(engine::EquipmentSlot::RING_2), "unequip letters follow the worn slots");
+
+    const auto drop = opened(ui::open_drop(world));
+    if (!drop) {
+        check(false, "the drop modal opens");
+        return;
+    }
+    check(stays_open(*drop, 'z'), "an unknown drop letter is ignored");
+    run(press(*drop, 'a'));
+    check(std::ranges::none_of(inv.slots, [](const auto& s) { return s.letter == 'a'; }), "the gem is dropped");
+
+    const auto inventory = opened(ui::open_inventory());
+    check(inventory && stays_open(*inventory, 'a'), "the inventory ignores letters");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -444,6 +552,7 @@ int main(int argc, char** argv) {
         else if (name == "level_up_in_combat") level_up_in_combat();
         else if (name == "level_up_roll_order") level_up_roll_order();
         else if (name == "lua_stat_tables") lua_stat_tables();
+        else if (name == "inventory_modals") inventory_modals();
         else check(false, "unknown test '" + std::string(name) + "'");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAILED: unexpected exception: %s\n", e.what());

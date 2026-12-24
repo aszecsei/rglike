@@ -4,18 +4,17 @@
 #include <engine/ui/world_panel.h>
 #include <engine/ui/stats_panel.h>
 #include <engine/ui/inventory_panel.h>
-#include <engine/action.h>
 #include <engine/builders/town_builder.h>
 #include <engine/components.h>
-#include <engine/equipment.h>
 #include <engine/map_builder.h>
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <spdlog/spdlog.h>
-#include <algorithm>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <variant>
 #include "main_menu_scene.h"
 #include "game_over_scene.h"
 
@@ -105,12 +104,10 @@ void GameplayScene::setup_ui() {
             : text("TAB: Log | Arrow/Numpad: Move | g/d/i: Pickup/Drop/Inv | w/T: Equip/TakeOff | 5/.: Wait | Q: Quit") | dim | center;
 
         Element body = split->Render() | flex;
-        if (modal_kind_ != engine::ui::InventoryModalKind::None) {
+        if (modal_) {
             // Overlay the modal on top of the world. dbox stacks elements
             // back-to-front; the modal is the front layer.
-            auto modal = engine::ui::render_inventory_modal(
-                world_, modal_kind_, pickup_choices_);
-            body = dbox({split->Render(), modal}) | flex;
+            body = dbox({split->Render(), modal_->render(world_)}) | flex;
         }
 
         return vbox({
@@ -121,10 +118,12 @@ void GameplayScene::setup_ui() {
             status_text,
         }) | border;
     }), [this, log_panel, world_panel](const Event& event) {
-        // Modal keys win when a modal is open. They handle Esc + slot letters
-        // and dispatch the corresponding action.
-        if (modal_kind_ != engine::ui::InventoryModalKind::None) {
-            return handle_modal_event(event);
+        // An open modal swallows every event, so that nothing moves under it.
+        if (modal_) {
+            apply_modal_result(event == Event::Escape
+                ? engine::ui::Close{}
+                : modal_->on_event(world_, event));
+            return true;
         }
 
         // Q to quit
@@ -146,215 +145,30 @@ void GameplayScene::setup_ui() {
         // Inventory actions are routed only when the world panel has focus —
         // otherwise log-panel scrolling would steal letters.
         if (world_panel->Focused()) {
-            if (event == Event::Character('i')) {
-                modal_kind_ = engine::ui::InventoryModalKind::Inspect;
+            const auto open = [this](engine::ui::ModalResult result) {
+                apply_modal_result(std::move(result));
                 return true;
-            }
-            if (event == Event::Character('d')) {
-                auto& registry = world_.get_registry();
-                auto* inv = registry.try_get<engine::InventoryComponent>(
-                    world_.get_player_entity());
-                if (!inv || inv->slots.empty()) {
-                    world_.get_game_log().entry()
-                        .text("You have nothing to drop.")
-                        .log();
-                } else {
-                    modal_kind_ = engine::ui::InventoryModalKind::DropChoice;
-                }
-                return true;
-            }
-            if (event == Event::Character('g')) {
-                open_pickup_choice();
-                return true;
-            }
-            if (event == Event::Character('w')) {
-                // Open equip modal only if the bag holds at least one
-                // equippable item; otherwise log a hint.
-                auto& registry = world_.get_registry();
-                auto player = world_.get_player_entity();
-                const auto* inv = registry.try_get<engine::InventoryComponent>(player);
-                const auto& items = world_.get_data().items;
-                bool any = false;
-                if (inv) {
-                    for (const auto& slot : inv->slots) {
-                        if (!slot.unique_item) continue;
-                        if (!registry.valid(*slot.unique_item)) continue;
-                        const auto* ic = registry.try_get<engine::ItemComponent>(*slot.unique_item);
-                        if (!ic) continue;
-                        if (auto tmpl = items.get(ic->item_id)) {
-                            if (tmpl->equip_slot) { any = true; break; }
-                        }
-                    }
-                }
-                if (!any) {
-                    world_.get_game_log().entry()
-                        .text("You have nothing to equip.").log();
-                } else {
-                    modal_kind_ = engine::ui::InventoryModalKind::EquipChoice;
-                }
-                return true;
-            }
-            if (event == Event::Character('T')) {
-                // Open unequip modal only if anything is worn.
-                auto& registry = world_.get_registry();
-                auto player = world_.get_player_entity();
-                const auto* equip = registry.try_get<engine::EquipmentComponent>(player);
-                if (!equip || equip->slots.empty()) {
-                    world_.get_game_log().entry()
-                        .text("You aren't wearing anything to take off.").log();
-                } else {
-                    modal_kind_ = engine::ui::InventoryModalKind::UnequipChoice;
-                }
-                return true;
-            }
+            };
+            if (event == Event::Character('i')) return open(engine::ui::open_inventory());
+            if (event == Event::Character('d')) return open(engine::ui::open_drop(world_));
+            if (event == Event::Character('g')) return open(engine::ui::open_pickup(world_));
+            if (event == Event::Character('w')) return open(engine::ui::open_equip(world_));
+            if (event == Event::Character('T')) return open(engine::ui::open_unequip(world_));
         }
 
         return false;
     });
 }
 
-void GameplayScene::open_pickup_choice() {
-    // Collect ground items on the player's tile.
-    auto& registry = world_.get_registry();
-    auto player = world_.get_player_entity();
-    const auto* pos = registry.try_get<engine::Position>(player);
-    if (!pos) return;
+void GameplayScene::apply_modal_result(engine::ui::ModalResult result) {
+    if (std::holds_alternative<engine::ui::StayOpen>(result)) return;
 
-    auto items = world_.entities_at(pos->x, pos->y);
-    std::erase_if(items, [&](entt::entity e) { return !registry.all_of<engine::ItemComponent>(e); });
-
-    if (items.empty()) {
-        world_.get_game_log().entry().text("There is nothing here to pick up.").log();
-        return;
+    modal_.reset();
+    if (auto* next = std::get_if<std::unique_ptr<engine::ui::Modal>>(&result)) {
+        modal_ = std::move(*next);
+    } else if (auto* action = std::get_if<std::unique_ptr<engine::Action>>(&result)) {
+        world_.apply_player_action(std::move(*action));
     }
-    if (items.size() == 1) {
-        world_.apply_player_action(
-            std::make_unique<engine::PickupAction>(player, items.front()));
-        return;
-    }
-    pickup_choices_ = std::move(items);
-    modal_kind_ = engine::ui::InventoryModalKind::PickupChoice;
-}
-
-bool GameplayScene::handle_modal_event(const ftxui::Event& event) {
-    if (event == Event::Escape) {
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        pickup_choices_.clear();
-        pending_equip_letter_ = 0;
-        return true;
-    }
-
-    // For the inspect modal, only Esc closes; any other key passes through
-    // (but we still swallow it to avoid surprising movement under the modal).
-    if (modal_kind_ == engine::ui::InventoryModalKind::Inspect) {
-        return true;
-    }
-
-    if (!event.is_character()) return true;
-    std::string ch = event.character();
-    if (ch.size() != 1) return true;
-    char ch0 = ch[0];
-
-    auto player = world_.get_player_entity();
-
-    // RingSlotChoice consumes digit keys '1'/'2' instead of letters.
-    if (modal_kind_ == engine::ui::InventoryModalKind::RingSlotChoice) {
-        if (pending_equip_letter_ == 0) {
-            modal_kind_ = engine::ui::InventoryModalKind::None;
-            return true;
-        }
-        std::optional<engine::EquipmentSlot> choice;
-        if (ch0 == '1') choice = engine::EquipmentSlot::RING_1;
-        else if (ch0 == '2') choice = engine::EquipmentSlot::RING_2;
-        if (!choice) return true;
-        char letter = pending_equip_letter_;
-        pending_equip_letter_ = 0;
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        world_.apply_player_action(
-            std::make_unique<engine::EquipAction>(player, letter, *choice));
-        return true;
-    }
-
-    char letter = ch0;
-    if (letter < 'a' || letter > 'z') return true;
-
-    if (modal_kind_ == engine::ui::InventoryModalKind::DropChoice) {
-        // Verify the slot exists before dispatching, so an unknown letter is
-        // a no-op rather than a wasted turn.
-        auto& registry = world_.get_registry();
-        const auto* inv = registry.try_get<engine::InventoryComponent>(player);
-        if (!inv) {
-            modal_kind_ = engine::ui::InventoryModalKind::None;
-            return true;
-        }
-        auto it = std::ranges::find_if(inv->slots,
-            [letter](const engine::InventorySlot& s) { return s.letter == letter; });
-        if (it == inv->slots.end()) {
-            return true;  // ignore stray letters
-        }
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        world_.apply_player_action(std::make_unique<engine::DropAction>(player, letter));
-        return true;
-    }
-
-    if (modal_kind_ == engine::ui::InventoryModalKind::PickupChoice) {
-        auto idx = static_cast<std::size_t>(letter - 'a');
-        if (idx >= pickup_choices_.size()) {
-            return true;
-        }
-        entt::entity chosen = pickup_choices_[idx];
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        pickup_choices_.clear();
-        world_.apply_player_action(std::make_unique<engine::PickupAction>(player, chosen));
-        return true;
-    }
-
-    if (modal_kind_ == engine::ui::InventoryModalKind::EquipChoice) {
-        // Verify the slot exists and the item is equippable before
-        // dispatching. If it is a ring and both ring slots are full, pivot
-        // to the RingSlotChoice modal instead of queueing the action.
-        auto& registry = world_.get_registry();
-        const auto* inv = registry.try_get<engine::InventoryComponent>(player);
-        const auto& items = world_.get_data().items;
-        if (!inv) {
-            modal_kind_ = engine::ui::InventoryModalKind::None;
-            return true;
-        }
-        auto it = std::ranges::find_if(inv->slots,
-            [letter](const engine::InventorySlot& s) { return s.letter == letter; });
-        if (it == inv->slots.end()) return true;
-        const auto item = it->unique_item;
-        if (!item) return true;
-        const auto* ic = registry.try_get<engine::ItemComponent>(*item);
-        if (!ic) return true;
-        auto tmpl = items.get(ic->item_id);
-        if (!tmpl || !tmpl->equip_slot) return true;
-
-        if (*tmpl->equip_slot == engine::ItemSlotKind::RING) {
-            const auto* equip = registry.try_get<engine::EquipmentComponent>(player);
-            const bool r1 = equip && equip->slots.contains(engine::EquipmentSlot::RING_1);
-            const bool r2 = equip && equip->slots.contains(engine::EquipmentSlot::RING_2);
-            if (r1 && r2) {
-                pending_equip_letter_ = letter;
-                modal_kind_ = engine::ui::InventoryModalKind::RingSlotChoice;
-                return true;
-            }
-        }
-
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        world_.apply_player_action(std::make_unique<engine::EquipAction>(player, letter));
-        return true;
-    }
-
-    if (modal_kind_ == engine::ui::InventoryModalKind::UnequipChoice) {
-        auto slot = engine::ui::unequip_letter_to_slot(world_, letter);
-        if (!slot) return true;  // ignore stray letters
-        modal_kind_ = engine::ui::InventoryModalKind::None;
-        world_.apply_player_action(std::make_unique<engine::UnequipAction>(player, *slot));
-        return true;
-    }
-
-    return true;
 }
 
 void GameplayScene::update() {

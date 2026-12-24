@@ -2,6 +2,12 @@
 #include <engine/components.h>
 #include <engine/equipment.h>
 #include <algorithm>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace engine::ui {
 using namespace ftxui;
@@ -57,18 +63,6 @@ ItemDisplay describe_entity(const entt::registry& registry, entt::entity e) {
     return d;
 }
 
-// Resolve the Item template of a non-stackable inventory entity. Returns
-// nullopt when the entity is stale, lacks an ItemComponent, or the id
-// is not in the registry. Used by the Equip modal to filter rows.
-std::optional<Item> entity_template(const entt::registry& registry,
-                                     const ItemRegistry& items,
-                                     entt::entity e) {
-    if (!registry.valid(e)) return std::nullopt;
-    const auto* ic = registry.try_get<ItemComponent>(e);
-    if (!ic) return std::nullopt;
-    return items.get(ic->item_id);
-}
-
 // Sort a copy of an inventory's slots by letter for stable rendering.
 std::vector<InventorySlot> sorted_slots(const InventoryComponent& inv) {
     std::vector<InventorySlot> sorted = inv.slots;
@@ -121,9 +115,7 @@ std::vector<Element> render_inventory_rows(const World& world) {
     return rows;
 }
 
-// Bag listing filtered to equippable items, for the EquipChoice modal.
-// Stackable slots are never equippable (the binding rejects equippable+
-// stackable at load time), so we only consult unique_item handles.
+// Bag listing filtered to equippable items, for the equip modal.
 std::vector<Element> render_equippable_rows(const World& world) {
     std::vector<Element> rows;
     const auto& registry = world.get_registry();
@@ -135,9 +127,7 @@ std::vector<Element> render_equippable_rows(const World& world) {
     }
     bool any = false;
     for (const auto& slot : sorted_slots(*inv)) {
-        if (!slot.unique_item) continue;
-        auto tmpl = entity_template(registry, world.get_data().items, *slot.unique_item);
-        if (!tmpl || !tmpl->equip_slot) continue;
+        if (!equip_kind(registry, world.get_data().items, slot)) continue;
         rows.push_back(render_one_slot(world, slot));
         any = true;
     }
@@ -171,7 +161,7 @@ std::vector<Element> render_pickup_choice_rows(const World& world,
     return rows;
 }
 
-// Header + occupant for the "Equipped" panel shown inside Inspect.
+// Header + occupant for the "Equipped" panel of the inventory modal.
 std::vector<Element> render_equipment_rows(const World& world,
                                             bool include_empty) {
     std::vector<Element> rows;
@@ -215,7 +205,7 @@ std::vector<Element> render_equipment_rows(const World& world,
 }
 
 // Ordered list of (letter, slot, entity) for occupied slots — used by
-// UnequipChoice to render rows and to translate the picked letter back
+// the unequip modal to render rows and to translate the picked letter back
 // to a slot.
 struct UnequipEntry {
     char letter;
@@ -294,62 +284,14 @@ std::vector<Element> render_ring_slot_choice_rows(const World& world) {
     return rows;
 }
 
-} // namespace
+constexpr const char* LETTER_PROMPT = "Press a letter, or Esc to cancel";
 
-auto render_inventory_modal(
-    const World& world,
-    InventoryModalKind kind,
-    const std::vector<entt::entity>& pickup_choices) -> ftxui::Element {
-    std::string title;
-    std::string prompt;
-    Elements body;
-
-    switch (kind) {
-        case InventoryModalKind::Inspect: {
-            title = "Inventory";
-            prompt = "Esc to close";
-            auto equipped_rows = render_equipment_rows(world, /*include_empty=*/true);
-            body.push_back(text("Equipped") | bold);
-            for (auto& r : equipped_rows) body.push_back(std::move(r));
-            body.push_back(separator());
-            body.push_back(text("Bag") | bold);
-            for (auto& r : render_inventory_rows(world)) body.push_back(std::move(r));
-            break;
-        }
-        case InventoryModalKind::DropChoice:
-            title = "Drop which?";
-            prompt = "Press a letter, or Esc to cancel";
-            for (auto& r : render_inventory_rows(world)) body.push_back(std::move(r));
-            break;
-        case InventoryModalKind::PickupChoice:
-            title = "Pick up which?";
-            prompt = "Press a letter, or Esc to cancel";
-            for (auto& r : render_pickup_choice_rows(world, pickup_choices)) body.push_back(std::move(r));
-            break;
-        case InventoryModalKind::EquipChoice:
-            title = "Equip which?";
-            prompt = "Press a letter, or Esc to cancel";
-            for (auto& r : render_equippable_rows(world)) body.push_back(std::move(r));
-            break;
-        case InventoryModalKind::RingSlotChoice:
-            title = "Which ring slot?";
-            prompt = "Press 1 or 2, or Esc to cancel";
-            for (auto& r : render_ring_slot_choice_rows(world)) body.push_back(std::move(r));
-            break;
-        case InventoryModalKind::UnequipChoice:
-            title = "Take off which?";
-            prompt = "Press a letter, or Esc to cancel";
-            for (auto& r : render_unequip_rows(world)) body.push_back(std::move(r));
-            break;
-        case InventoryModalKind::None:
-        default:
-            return text("");
-    }
-
+// Put a border, title and prompt around the rows of a modal.
+Element modal_frame(const std::string& title, const std::string& prompt, Elements rows) {
     Elements framed;
     framed.push_back(text(title) | bold | center);
     framed.push_back(separator());
-    for (auto& row : body) framed.push_back(std::move(row));
+    for (auto& row : rows) framed.push_back(std::move(row));
     framed.push_back(separator());
     framed.push_back(text(prompt) | dim | center);
 
@@ -363,11 +305,183 @@ auto render_inventory_modal(
     return clear_under(modal) | center;
 }
 
-std::optional<EquipmentSlot> unequip_letter_to_slot(const World& world, char letter) {
-    for (const auto& entry : live_unequip_entries(world)) {
-        if (entry.letter == letter) return entry.slot;
+// The single-byte character typed, or 0 for any other event.
+char typed_char(const Event& event) {
+    if (!event.is_character()) return 0;
+    const std::string ch = event.character();
+    return ch.size() == 1 ? ch[0] : '\0';
+}
+
+const InventorySlot* find_bag_slot(const World& world, char letter) {
+    const auto* inv = world.get_registry().try_get<InventoryComponent>(world.get_player_entity());
+    if (!inv) return nullptr;
+    const auto it = std::ranges::find(inv->slots, letter, &InventorySlot::letter);
+    return it == inv->slots.end() ? nullptr : &*it;
+}
+
+// In all of these, a key that selects nothing leaves the modal open rather
+// than wasting a turn.
+
+class InventoryModal final : public Modal {
+public:
+    [[nodiscard]] Element render(const World& world) const override {
+        Elements rows;
+        rows.push_back(text("Equipped") | bold);
+        for (auto& r : render_equipment_rows(world, /*include_empty=*/true)) rows.push_back(std::move(r));
+        rows.push_back(separator());
+        rows.push_back(text("Bag") | bold);
+        for (auto& r : render_inventory_rows(world)) rows.push_back(std::move(r));
+        return modal_frame("Inventory", "Esc to close", std::move(rows));
     }
-    return std::nullopt;
+
+    [[nodiscard]] ModalResult on_event(const World& /*world*/, const Event& /*event*/) override {
+        return StayOpen{};
+    }
+};
+
+class DropModal final : public Modal {
+public:
+    [[nodiscard]] Element render(const World& world) const override {
+        return modal_frame("Drop which?", LETTER_PROMPT, render_inventory_rows(world));
+    }
+
+    [[nodiscard]] ModalResult on_event(const World& world, const Event& event) override {
+        const char letter = typed_char(event);
+        if (!find_bag_slot(world, letter)) return StayOpen{};
+        return std::make_unique<DropAction>(world.get_player_entity(), letter);
+    }
+};
+
+class PickupModal final : public Modal {
+public:
+    explicit PickupModal(std::vector<entt::entity> choices) : choices_(std::move(choices)) {}
+
+    [[nodiscard]] Element render(const World& world) const override {
+        return modal_frame("Pick up which?", LETTER_PROMPT, render_pickup_choice_rows(world, choices_));
+    }
+
+    [[nodiscard]] ModalResult on_event(const World& world, const Event& event) override {
+        const char letter = typed_char(event);
+        if (letter < 'a' || letter > 'z') return StayOpen{};
+        const auto index = static_cast<std::size_t>(letter - 'a');
+        if (index >= choices_.size()) return StayOpen{};
+        return std::make_unique<PickupAction>(world.get_player_entity(), choices_[index]);
+    }
+
+private:
+    std::vector<entt::entity> choices_;
+};
+
+// Follow-up to EquipModal when both ring slots are full.
+class RingSlotModal final : public Modal {
+public:
+    explicit RingSlotModal(char letter) : letter_(letter) {}
+
+    [[nodiscard]] Element render(const World& world) const override {
+        return modal_frame("Which ring slot?", "Press 1 or 2, or Esc to cancel",
+                           render_ring_slot_choice_rows(world));
+    }
+
+    [[nodiscard]] ModalResult on_event(const World& world, const Event& event) override {
+        const auto player = world.get_player_entity();
+        switch (typed_char(event)) {
+            case '1': return std::make_unique<EquipAction>(player, letter_, EquipmentSlot::RING_1);
+            case '2': return std::make_unique<EquipAction>(player, letter_, EquipmentSlot::RING_2);
+            default:  return StayOpen{};
+        }
+    }
+
+private:
+    char letter_;  // Bag letter of the ring to equip
+};
+
+class EquipModal final : public Modal {
+public:
+    [[nodiscard]] Element render(const World& world) const override {
+        return modal_frame("Equip which?", LETTER_PROMPT, render_equippable_rows(world));
+    }
+
+    [[nodiscard]] ModalResult on_event(const World& world, const Event& event) override {
+        const char letter = typed_char(event);
+        const auto* slot = find_bag_slot(world, letter);
+        if (!slot) return StayOpen{};
+
+        const auto& registry = world.get_registry();
+        const auto kind = equip_kind(registry, world.get_data().items, *slot);
+        if (!kind) return StayOpen{};
+
+        const auto player = world.get_player_entity();
+        if (*kind == ItemSlotKind::RING) {
+            const auto* equip = registry.try_get<EquipmentComponent>(player);
+            if (equip && equip->slots.contains(EquipmentSlot::RING_1)
+                && equip->slots.contains(EquipmentSlot::RING_2)) {
+                return std::make_unique<RingSlotModal>(letter);
+            }
+        }
+        return std::make_unique<EquipAction>(player, letter);
+    }
+};
+
+class UnequipModal final : public Modal {
+public:
+    [[nodiscard]] Element render(const World& world) const override {
+        return modal_frame("Take off which?", LETTER_PROMPT, render_unequip_rows(world));
+    }
+
+    [[nodiscard]] ModalResult on_event(const World& world, const Event& event) override {
+        const auto entries = live_unequip_entries(world);
+        const auto it = std::ranges::find(entries, typed_char(event), &UnequipEntry::letter);
+        if (it == entries.end()) return StayOpen{};
+        return std::make_unique<UnequipAction>(world.get_player_entity(), it->slot);
+    }
+};
+
+ModalResult refuse(World& world, const std::string& reason) {
+    world.get_game_log().entry().text(reason).log();
+    return Close{};
+}
+
+} // namespace
+
+ModalResult open_inventory() {
+    return std::make_unique<InventoryModal>();
+}
+
+ModalResult open_drop(World& world) {
+    const auto* inv = world.get_registry().try_get<InventoryComponent>(world.get_player_entity());
+    if (!inv || inv->slots.empty()) return refuse(world, "You have nothing to drop.");
+    return std::make_unique<DropModal>();
+}
+
+ModalResult open_pickup(World& world) {
+    const auto& registry = world.get_registry();
+    const auto player = world.get_player_entity();
+    const auto* pos = registry.try_get<Position>(player);
+    if (!pos) return Close{};
+
+    auto items = world.entities_at(pos->x, pos->y);
+    std::erase_if(items, [&](entt::entity e) { return !registry.all_of<ItemComponent>(e); });
+
+    if (items.empty()) return refuse(world, "There is nothing here to pick up.");
+    if (items.size() == 1) return std::make_unique<PickupAction>(player, items.front());
+    return std::make_unique<PickupModal>(std::move(items));
+}
+
+ModalResult open_equip(World& world) {
+    const auto& registry = world.get_registry();
+    const auto* inv = registry.try_get<InventoryComponent>(world.get_player_entity());
+    const bool any = inv && std::ranges::any_of(inv->slots, [&](const InventorySlot& slot) {
+        return equip_kind(registry, world.get_data().items, slot).has_value();
+    });
+    if (!any) return refuse(world, "You have nothing to equip.");
+    return std::make_unique<EquipModal>();
+}
+
+ModalResult open_unequip(World& world) {
+    if (live_unequip_entries(world).empty()) {
+        return refuse(world, "You aren't wearing anything to take off.");
+    }
+    return std::make_unique<UnequipModal>();
 }
 
 } // namespace engine::ui
