@@ -29,9 +29,10 @@ World::World(const GameData& data, const MapBuilderState& map, uint32_t seed)
     auto& map_component = registry_.emplace<MapComponent>(map_entity_, map.width, map.height, map.depth, map.name);
     map_component.map = map.finalize();
 
-    // Create player entity with Position, Player, Renderable, Vision, and ActionCooldown components
-    registry_.emplace<Position>(player_entity_, map.player_start_position.x, map.player_start_position.y);
+    // Create player entity with Position, Player, BlocksMovement, Renderable, Vision, and ActionCooldown components
+    move_entity(player_entity_, map.player_start_position.x, map.player_start_position.y);
     registry_.emplace<Player>(player_entity_);
+    registry_.emplace<BlocksMovement>(player_entity_);
     registry_.emplace<Renderable>(player_entity_, "@", ftxui::Color::Yellow, ftxui::Color::Default, true, constants::RENDER_ORDER_PLAYER);
     registry_.emplace<VisionComponent>(player_entity_, constants::DEFAULT_VISION_RANGE);
     registry_.emplace<ActionCooldown>(player_entity_, 0);  // Player starts ready to act
@@ -139,12 +140,7 @@ bool World::is_passable(int x, int y) const {
         return false;
     }
 
-    // No blocking entity at this position
-    auto view = registry_.view<Position, BlocksMovement>();
-    return std::ranges::none_of(view, [&](auto entity) {
-        const auto& pos = view.get<Position>(entity);
-        return pos.x == x && pos.y == y;
-    });
+    return blocker_at(x, y) == entt::null;
 }
 
 bool World::is_visible(int x, int y) const {
@@ -159,27 +155,23 @@ bool World::is_revealed(int x, int y) const {
     return map_comp->map.is_revealed(x, y);
 }
 
-std::vector<entt::entity> World::get_entities_at(int x, int y) const {
+std::vector<entt::entity> World::entities_at(int x, int y) const {
     std::vector<entt::entity> result;
-
-    auto view = registry_.view<Position, Renderable>();
-    for (auto entity : view) {
-        const auto& pos = view.get<Position>(entity);
-        if (pos.x == x && pos.y == y) {
-            result.push_back(entity);
-        }
+    for (const auto [entity, pos] : registry_.view<Position>().each()) {
+        if (pos.x == x && pos.y == y) result.push_back(entity);
     }
-
-    // Sort by render_order
-    std::ranges::sort(result, [this](entt::entity a, entt::entity b) {
-        const auto* render_a = registry_.try_get<Renderable>(a);
-        const auto* render_b = registry_.try_get<Renderable>(b);
-        int order_a = render_a ? render_a->render_order : 0;
-        int order_b = render_b ? render_b->render_order : 0;
-        return order_a < order_b;
-    });
-
     return result;
+}
+
+entt::entity World::blocker_at(int x, int y) const {
+    for (const auto entity : entities_at(x, y)) {
+        if (registry_.all_of<BlocksMovement>(entity)) return entity;
+    }
+    return entt::null;
+}
+
+void World::move_entity(entt::entity entity, int x, int y) {
+    registry_.emplace_or_replace<Position>(entity, x, y);
 }
 
 void World::fill_rect(int x, int y, int width, int height, const Terrain& terrain) {
@@ -211,7 +203,7 @@ entt::entity World::spawn_mob(std::string_view id, Vector2 at) {
     if (!tmpl) return entt::null;
 
     auto e = registry_.create();
-    registry_.emplace<Position>(e, at.x, at.y);
+    move_entity(e, at.x, at.y);
     registry_.emplace<Renderable>(e, make_renderable(*tmpl));
     registry_.emplace<NameComponent>(e, tmpl->name);
     if (tmpl->blocks_movement) registry_.emplace<BlocksMovement>(e);
@@ -255,7 +247,7 @@ entt::entity World::spawn_prop(std::string_view id, Vector2 at) {
     if (!tmpl) return entt::null;
 
     auto e = registry_.create();
-    registry_.emplace<Position>(e, at.x, at.y);
+    move_entity(e, at.x, at.y);
     registry_.emplace<Renderable>(e, make_renderable(*tmpl));
     registry_.emplace<NameComponent>(e, tmpl->name);
     if (tmpl->blocks_movement) registry_.emplace<BlocksMovement>(e);
@@ -344,7 +336,7 @@ entt::entity World::spawn_ground_item(std::string_view item_id, int x, int y, in
     const auto e = create_item(item_id);
     if (e == entt::null) return entt::null;
 
-    registry_.emplace<Position>(e, x, y);
+    move_entity(e, x, y);
     auto& item = registry_.get<ItemComponent>(e);
     if (item.is_stackable) item.count = std::max(count, 1);
     return e;
@@ -390,7 +382,7 @@ bool World::give_item_to(entt::entity actor, std::string_view item_id, int count
 
 void World::update_systems() {
     // Update field-of-view for entities with vision
-    systems::update_viewshed(registry_, map_entity_);
+    systems::update_viewshed(*this);
 
     // Update camera to follow player with deadzone
     systems::update_camera_follow(registry_, player_entity_, camera_entity_, constants::CAMERA_DEADZONE_TILES);

@@ -96,8 +96,17 @@ public:
     // Check if position has ever been revealed (explored)
     [[nodiscard]] bool is_revealed(int x, int y) const;
 
-    // Get all renderable entities at a position, sorted by render_order
-    [[nodiscard]] std::vector<entt::entity> get_entities_at(int x, int y) const;
+    // Get every entity on a tile, in no particular order. Use this rather than
+    // scanning a Position view for one coordinate.
+    [[nodiscard]] std::vector<entt::entity> entities_at(int x, int y) const;
+
+    // Get an entity that blocks movement onto a tile, or entt::null. Terrain is
+    // not considered; see is_passable.
+    [[nodiscard]] entt::entity blocker_at(int x, int y) const;
+
+    // Put an entity on a tile, whether or not it is already on the map. Does
+    // not check that the tile is free. Never write to Position directly.
+    void move_entity(entt::entity entity, int x, int y);
 
     // Temporary: Fill rectangle with terrain (for testing)
     void fill_rect(int x, int y, int width, int height, const Terrain& terrain);

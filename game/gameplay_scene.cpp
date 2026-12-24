@@ -220,14 +220,8 @@ void GameplayScene::open_pickup_choice() {
     const auto* pos = registry.try_get<engine::Position>(player);
     if (!pos) return;
 
-    std::vector<entt::entity> items;
-    auto view = registry.view<engine::Position, engine::ItemComponent>();
-    for (auto e : view) {
-        const auto& p = view.get<engine::Position>(e);
-        if (p.x == pos->x && p.y == pos->y) {
-            items.push_back(e);
-        }
-    }
+    auto items = world_.entities_at(pos->x, pos->y);
+    std::erase_if(items, [&](entt::entity e) { return !registry.all_of<engine::ItemComponent>(e); });
 
     if (items.empty()) {
         world_.get_game_log().entry().text("There is nothing here to pick up.").log();
