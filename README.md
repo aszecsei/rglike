@@ -25,6 +25,9 @@ ninja
 ./game/game
 ```
 
+To run the tests, run `ctest --output-on-failure` in the `build` directory (add
+`-C Debug` for Visual Studio builds).
+
 For use with Visual Studio, open `rglike.sln` in the `build` directory.
 
 ## Third-Party Libraries

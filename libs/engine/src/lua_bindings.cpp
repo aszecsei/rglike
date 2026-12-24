@@ -197,9 +197,8 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
             // Optional drops table. Each entry: { id, chance?, min_count?, max_count? }.
             // Item ids are not validated here because Lua load order is filesystem
-            // iteration order; items.lua may not have been processed yet. The
-            // death handler will silently skip unknown ids and log a warning at
-            // spawn time.
+            // iteration order; items.lua may not have been processed yet.
+            // Engine::validate_item_references checks them once all files load.
             std::vector<DropEntry> drops;
             sol::optional<sol::table> drops_opt = mob_table["drops"];
             if (drops_opt) {
@@ -376,7 +375,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                                   "boots|gloves|amulet|ring)", id, *equip_slot_opt);
                     throw std::runtime_error("CreateItem: unknown equip_slot");
                 }
-                item.equip_slot = *kind;
+                item.equip_slot = kind;
             }
 
             item.two_handed   = item_table.get_or("two_handed", false);

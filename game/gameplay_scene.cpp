@@ -15,13 +15,21 @@
 #include <ftxui/dom/elements.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <random>
+#include <stdexcept>
+#include <string>
 #include "main_menu_scene.h"
 #include "game_over_scene.h"
 
 using namespace ftxui;
 
 GameplayScene::GameplayScene(engine::Engine* engine, engine::CharacterCreationData character_data)
-    : engine::Scene(engine), character_data_(std::move(character_data)), world_(100, 50, "The Town of Millhaven") {
+    : engine::Scene(engine), character_data_(std::move(character_data)),
+      seed_(std::random_device{}()),
+      // Offset the seed so combat rolls don't replay the map's random sequence.
+      world_(100, 50, "The Town of Millhaven", seed_ ^ 0x9E3779B9U) {
+
+    spdlog::info("New game with seed {}", seed_);
 
     // Wire faction and item lookups before anything queues actions or runs AI.
     // The item registry is needed both by spawn_ground_item (called from the
@@ -29,10 +37,10 @@ GameplayScene::GameplayScene(engine::Engine* engine, engine::CharacterCreationDa
     world_.set_faction_registry(&engine->get_faction_registry());
     world_.set_item_registry(&engine->get_item_registry());
 
-    initialize_map();
+    const auto spawns = initialize_map();
     initialize_player_stats();
     initialize_starting_loadout();
-    spawn_entities();
+    spawn_entities(spawns);
     add_initial_log_messages();
     setup_ui();
 }
@@ -79,10 +87,8 @@ void GameplayScene::initialize_starting_loadout() {
 
     // Worn gear. Each entry spawns a non-stackable item entity off-map,
     // tags it Carried + Equipped, and registers it in the equipment map.
-    // Unknown ids and ids whose template lacks equip_slot (or whose slot
-    // kind disagrees with the configured physical slot) are logged at
-    // load time; here we accept whatever the registry returned to keep
-    // the data pipeline as the single source of validation truth.
+    // Engine::validate_item_references has already rejected unknown ids and
+    // items that don't fit the configured slot.
     for (const auto& [slot, item_id] : cls->starting_equipment) {
         auto tmpl = item_reg->get(item_id);
         if (!tmpl) {
@@ -118,45 +124,38 @@ void GameplayScene::initialize_starting_loadout() {
     }
 }
 
-void GameplayScene::initialize_map() {
+std::vector<engine::EntitySpawn> GameplayScene::initialize_map() {
     // Get terrain from the TerrainRegistry
-    auto& terrain_registry = get_engine()->get_terrain_registry();
-    const auto& wall = terrain_registry.get("wall");
-    const auto& floor = terrain_registry.get("floor");
-    const auto& water = terrain_registry.get("water");
-    const auto& grass = terrain_registry.get("grass");
+    const auto& terrain_registry = get_engine()->get_terrain_registry();
+    const auto require_terrain = [&](const std::string& id) {
+        auto terrain = terrain_registry.get(id);
+        if (!terrain) throw std::runtime_error("Terrain '" + id + "' is not defined");
+        return *terrain;
+    };
 
     // Build town map using TownBuilder
     engine::MapBuilderChain chain;
-    chain.start_with<engine::TownBuilder>(wall.value(), floor.value(), water.value(), grass.value());
+    chain.start_with<engine::TownBuilder>(
+        require_terrain("wall"), require_terrain("floor"),
+        require_terrain("water"), require_terrain("grass"));
 
     // Build the map state to get both the map and the player start position
-    engine::WELL512 rng(12345); // Use a seed for reproducible generation
+    engine::WELL512 rng(seed_);
     engine::MapBuilderState final_state = chain.build_state(100, 50, rng);
 
     // Set the map and player position from the builder state
     world_.set_map(final_state.finalize());
     world_.set_player_position(final_state.player_start_position.x,
                                final_state.player_start_position.y);
+    return std::move(final_state.entity_spawns);
 }
 
-void GameplayScene::spawn_entities() {
+void GameplayScene::spawn_entities(const std::vector<engine::EntitySpawn>& spawns) {
     auto& registry = world_.get_registry();
     auto& mob_registry = get_engine()->get_mob_registry();
     auto& prop_registry = get_engine()->get_prop_registry();
-    auto& terrain_registry = get_engine()->get_terrain_registry();
 
-    // Get the map builder state to access entity spawns
-    engine::MapBuilderChain chain;
-    const auto& wall = terrain_registry.get("wall");
-    const auto& floor = terrain_registry.get("floor");
-    const auto& water = terrain_registry.get("water");
-    const auto& grass = terrain_registry.get("grass");
-    chain.start_with<engine::TownBuilder>(wall.value(), floor.value(), water.value(), grass.value());
-    engine::WELL512 rng(12345);
-    engine::MapBuilderState final_state = chain.build_state(100, 50, rng);
-
-    for (const auto& spawn : final_state.entity_spawns) {
+    for (const auto& spawn : spawns) {
         // Try the prop registry first: doors, candles, tables, chairs, etc.
         if (auto prop_template = prop_registry.get(spawn.type)) {
             auto prop_entity = registry.create();
@@ -522,8 +521,10 @@ bool GameplayScene::handle_modal_event(const ftxui::Event& event) {
         }
         auto it = std::ranges::find_if(inv->slots,
             [letter](const engine::InventorySlot& s) { return s.letter == letter; });
-        if (it == inv->slots.end() || !it->unique_item) return true;
-        const auto* ic = registry.try_get<engine::ItemComponent>(*it->unique_item);
+        if (it == inv->slots.end()) return true;
+        const auto item = it->unique_item;
+        if (!item) return true;
+        const auto* ic = registry.try_get<engine::ItemComponent>(*item);
         if (!ic) return true;
         auto tmpl = item_reg->get(ic->item_id);
         if (!tmpl || !tmpl->equip_slot) return true;

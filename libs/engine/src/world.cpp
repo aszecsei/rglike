@@ -113,9 +113,7 @@ void World::apply_player_action(std::unique_ptr<Action> action) {
             break;
         }
 
-        if (!any_acted) {
-            if (!systems::advance_time(registry_)) break;
-        }
+        if (!any_acted && !systems::advance_time(registry_)) break;
     }
 }
 

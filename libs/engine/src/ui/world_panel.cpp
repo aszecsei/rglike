@@ -154,24 +154,14 @@ namespace engine::ui {
             bool moved = false;
             bool wait = false;
 
-            // Arrow keys
-            if (event == Event::ArrowUp) {
+            // Arrow keys and numpad movement
+            if (event == Event::ArrowUp || event == Event::Character('8')) {
                 dx = 0; dy = -1; moved = true;
-            } else if (event == Event::ArrowDown) {
+            } else if (event == Event::ArrowDown || event == Event::Character('2')) {
                 dx = 0; dy = 1; moved = true;
-            } else if (event == Event::ArrowLeft) {
+            } else if (event == Event::ArrowLeft || event == Event::Character('4')) {
                 dx = -1; dy = 0; moved = true;
-            } else if (event == Event::ArrowRight) {
-                dx = 1; dy = 0; moved = true;
-            }
-            // Numpad movement
-            else if (event == Event::Character('8')) {  // Up
-                dx = 0; dy = -1; moved = true;
-            } else if (event == Event::Character('2')) {  // Down
-                dx = 0; dy = 1; moved = true;
-            } else if (event == Event::Character('4')) {  // Left
-                dx = -1; dy = 0; moved = true;
-            } else if (event == Event::Character('6')) {  // Right
+            } else if (event == Event::ArrowRight || event == Event::Character('6')) {
                 dx = 1; dy = 0; moved = true;
             } else if (event == Event::Character('7')) {  // Up-Left
                 dx = -1; dy = -1; moved = true;

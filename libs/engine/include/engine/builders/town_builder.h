@@ -3,6 +3,7 @@
 #include "../map_builder.h"
 #include <ftxui/screen/color.hpp>
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -79,8 +80,8 @@ public:
             }
         }
 
-        // Set player start position in the town center
-        state.player_start_position = Vector2(town_x + town_width / 2, town_y + town_height / 2);
+        state.player_start_position = find_start_position(
+            state, Rect(town_x, town_y, town_width, town_height));
 
         return state;
     }
@@ -90,6 +91,39 @@ private:
     Terrain floor_;
     Terrain water_;
     Terrain grass_;
+
+    // Find the open street tile nearest the town center. Buildings are placed
+    // at random and can cover the center itself, so tiles inside a building
+    // footprint and tiles holding a spawned entity are skipped.
+    [[nodiscard]] Vector2 find_start_position(const MapBuilderState& state, const Rect& town) const {
+        const Vector2 center = town.center();
+        Vector2 best = center;
+        int best_distance = std::numeric_limits<int>::max();
+
+        for (int y = town.y + 1; y < town.y + town.h - 1; ++y) {
+            for (int x = town.x + 1; x < town.x + town.w - 1; ++x) {
+                const int dx = x - center.x;
+                const int dy = y - center.y;
+                const int distance = (dx * dx) + (dy * dy);
+                if (distance >= best_distance) continue;
+
+                auto terrain = state.get(x, y);
+                if (!terrain || !terrain->passable) continue;
+
+                const bool in_building = std::ranges::any_of(state.rooms, [&](const Rect& r) {
+                    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+                });
+                const bool occupied = std::ranges::any_of(state.entity_spawns, [&](const EntitySpawn& s) {
+                    return s.position.x == x && s.position.y == y;
+                });
+                if (in_building || occupied) continue;
+
+                best = Vector2(x, y);
+                best_distance = distance;
+            }
+        }
+        return best;
+    }
 
     // Build the town perimeter wall
     void build_town_wall(MapBuilderState& state, int x, int y, int w, int h) const {
