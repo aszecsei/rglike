@@ -7,10 +7,8 @@
 #include <engine/action.h>
 #include <engine/builders/town_builder.h>
 #include <engine/components.h>
-#include <engine/constants.h>
 #include <engine/equipment.h>
 #include <engine/map_builder.h>
-#include <engine/well512.h>
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <spdlog/spdlog.h>
@@ -23,229 +21,38 @@
 
 using namespace ftxui;
 
-GameplayScene::GameplayScene(engine::Engine* engine, engine::CharacterCreationData character_data)
-    : engine::Scene(engine), character_data_(std::move(character_data)),
-      seed_(engine->get_fixed_seed().value_or(std::random_device{}())),
-      // Offset the seed so combat rolls don't replay the map's random sequence.
-      world_(100, 50, "The Town of Millhaven", seed_ ^ 0x9E3779B9U) {
+namespace {
 
-    spdlog::info("New game with seed {}", seed_);
-
-    // Wire faction and item lookups before anything queues actions or runs AI.
-    // The item registry is needed both by spawn_ground_item (called from the
-    // AttackAction death path) and by inventory rendering.
-    world_.set_faction_registry(&engine->get_faction_registry());
-    world_.set_item_registry(&engine->get_item_registry());
-
-    const auto spawns = initialize_map();
-    initialize_player_stats();
-    initialize_starting_loadout();
-    spawn_entities(spawns);
-    add_initial_log_messages();
-    setup_ui();
-}
-
-void GameplayScene::initialize_player_stats() {
-    auto& registry = world_.get_registry();
-    auto player_entity = world_.get_player_entity();
-
-    // Look up race and class definitions; either may be missing if the player
-    // somehow got here with empty IDs. build_initial_stats tolerates nulls.
-    auto race = get_engine()->get_race_registry().get(character_data_.race_id);
-    auto cls = get_engine()->get_class_registry().get(character_data_.class_id);
-
-    engine::Stats stats = engine::build_initial_stats(
-        character_data_,
-        race ? &*race : nullptr,
-        cls ? &*cls : nullptr
-    );
-
-    std::string growth_id = cls ? cls->growth_pattern_id : std::string{};
-    registry.emplace<engine::StatsComponent>(player_entity, std::move(stats), std::move(growth_id));
-    registry.emplace<engine::FactionComponent>(player_entity, "player");
-    // "You" reads naturally in combat log messages.
-    registry.emplace<engine::NameComponent>(player_entity, "You");
-
-    // The player carries a 26-slot bag from the start. Empty until pickups.
-    registry.emplace<engine::InventoryComponent>(player_entity);
-    // Equipment slots also start empty; initialize_starting_loadout fills
-    // them with the class's worn gear after stats are settled.
-    registry.emplace<engine::EquipmentComponent>(player_entity);
-}
-
-void GameplayScene::initialize_starting_loadout() {
-    auto& registry = world_.get_registry();
-    auto player_entity = world_.get_player_entity();
-
-    auto cls = get_engine()->get_class_registry().get(character_data_.class_id);
-    if (!cls) return;  // Missing class: nothing to give.
-
-    const auto* item_reg = world_.get_item_registry();
-    if (!item_reg) return;
-
-    auto& equip = registry.get<engine::EquipmentComponent>(player_entity);
-
-    // Worn gear. Each entry spawns a non-stackable item entity off-map,
-    // tags it Carried + Equipped, and registers it in the equipment map.
-    // Engine::validate_item_references has already rejected unknown ids and
-    // items that don't fit the configured slot.
-    for (const auto& [slot, item_id] : cls->starting_equipment) {
-        auto tmpl = item_reg->get(item_id);
-        if (!tmpl) {
-            spdlog::warn("Starting loadout: unknown item id '{}' for slot {}",
-                         item_id, std::string(engine::to_string(slot)));
-            continue;
-        }
-
-        auto e = registry.create();
-        registry.emplace<engine::Renderable>(e,
-                                             tmpl->glyph,
-                                             tmpl->fg_color,
-                                             tmpl->bg_color,
-                                             tmpl->bold,
-                                             tmpl->render_order);
-        registry.emplace<engine::NameComponent>(e, tmpl->name);
-        engine::ItemComponent ic;
-        ic.item_id = item_id;
-        ic.is_stackable = false;  // Equippable items are always non-stackable.
-        ic.count = 1;
-        registry.emplace<engine::ItemComponent>(e, std::move(ic));
-        registry.emplace<engine::Carried>(e, engine::Carried{player_entity});
-        registry.emplace<engine::Equipped>(e, engine::Equipped{.owner = player_entity, .slot = slot});
-        equip.slots[slot] = e;
-    }
-
-    // Bag contents. give_item_to handles stackable merging and lettering.
-    for (const auto& item_id : cls->starting_inventory) {
-        if (!world_.give_item_to(player_entity, item_id, 1)) {
-            spdlog::warn("Starting loadout: failed to give '{}' to player",
-                         item_id);
-        }
-    }
-}
-
-std::vector<engine::EntitySpawn> GameplayScene::initialize_map() {
-    // Get terrain from the TerrainRegistry
-    const auto& terrain_registry = get_engine()->get_terrain_registry();
+engine::MapBuilderState build_town(const engine::GameData& data, uint32_t seed) {
     const auto require_terrain = [&](const std::string& id) {
-        auto terrain = terrain_registry.get(id);
+        auto terrain = data.terrain.get(id);
         if (!terrain) throw std::runtime_error("Terrain '" + id + "' is not defined");
         return *terrain;
     };
 
-    // Build town map using TownBuilder
     engine::MapBuilderChain chain;
     chain.start_with<engine::TownBuilder>(
         require_terrain("wall"), require_terrain("floor"),
         require_terrain("water"), require_terrain("grass"));
 
-    // Build the map state to get both the map and the player start position
-    engine::WELL512 rng(seed_);
-    engine::MapBuilderState final_state = chain.build_state(100, 50, rng);
-
-    // Set the map and player position from the builder state
-    world_.set_map(final_state.finalize());
-    world_.set_player_position(final_state.player_start_position.x,
-                               final_state.player_start_position.y);
-    return std::move(final_state.entity_spawns);
+    auto town = chain.build_state(100, 50, seed);
+    town.name = "The Town of Millhaven";
+    return town;
 }
 
-void GameplayScene::spawn_entities(const std::vector<engine::EntitySpawn>& spawns) {
-    auto& registry = world_.get_registry();
-    auto& mob_registry = get_engine()->get_mob_registry();
-    auto& prop_registry = get_engine()->get_prop_registry();
+} // namespace
 
-    for (const auto& spawn : spawns) {
-        // Try the prop registry first: doors, candles, tables, chairs, etc.
-        if (auto prop_template = prop_registry.get(spawn.type)) {
-            auto prop_entity = registry.create();
-            registry.emplace<engine::Position>(prop_entity, spawn.position.x, spawn.position.y);
-            registry.emplace<engine::Renderable>(prop_entity,
-                                                 prop_template->glyph,
-                                                 prop_template->fg_color,
-                                                 prop_template->bg_color,
-                                                 prop_template->bold,
-                                                 prop_template->render_order);
-            registry.emplace<engine::NameComponent>(prop_entity, prop_template->name);
+GameplayScene::GameplayScene(engine::Engine* engine, engine::CharacterCreationData character_data)
+    : engine::Scene(engine), character_data_(std::move(character_data)),
+      seed_(engine->get_fixed_seed().value_or(std::random_device{}())),
+      // Offset the seed so combat rolls don't replay the map's random sequence.
+      world_(engine->get_data(), build_town(engine->get_data(), seed_), seed_ ^ 0x9E3779B9U) {
 
-            if (prop_template->blocks_movement) {
-                registry.emplace<engine::BlocksMovement>(prop_entity);
-            }
-            if (prop_template->blocks_vision) {
-                registry.emplace<engine::BlocksVision>(prop_entity);
-            }
+    spdlog::info("New game with seed {}", seed_);
 
-            // Openable prop -> attach Door for the toggle action to act on.
-            if (prop_template->open_glyph.has_value()) {
-                registry.emplace<engine::Door>(prop_entity,
-                                                prop_template->glyph,
-                                                *prop_template->open_glyph);
-            }
-            continue;
-        }
-
-        {
-            // Fall back to the mob registry for AI-driven creatures.
-            auto mob_template = mob_registry.get(spawn.type);
-            if (mob_template) {
-                auto mob_entity = registry.create();
-                registry.emplace<engine::Position>(mob_entity, spawn.position.x, spawn.position.y);
-                registry.emplace<engine::Renderable>(mob_entity,
-                                                     mob_template->glyph,
-                                                     mob_template->fg_color,
-                                                     mob_template->bg_color,
-                                                     mob_template->bold,
-                                                     mob_template->render_order);
-
-                // Add blocking components
-                if (mob_template->blocks_movement) {
-                    registry.emplace<engine::BlocksMovement>(mob_entity);
-                }
-                if (mob_template->blocks_vision) {
-                    registry.emplace<engine::BlocksVision>(mob_entity);
-                }
-
-                // Add vision component
-                if (mob_template->vision_range > 0) {
-                    registry.emplace<engine::VisionComponent>(mob_entity, mob_template->vision_range);
-                }
-
-                // Add action cooldown component (start ready to act)
-                registry.emplace<engine::ActionCooldown>(mob_entity, 0);
-
-                // Faction drives AI targeting and bump-attack relationships.
-                registry.emplace<engine::FactionComponent>(mob_entity, mob_template->faction_id);
-                registry.emplace<engine::NameComponent>(mob_entity, mob_template->name);
-
-                // Stats: prefer the explicit stats block from Lua; otherwise
-                // synthesize from legacy hp/defense/power so old data still works.
-                engine::Stats mob_stats;
-                if (mob_template->base_stats.has_value()) {
-                    mob_stats = *mob_template->base_stats;
-                    mob_stats.calculate_max_resources();
-                    mob_stats.refill_resources();
-                } else {
-                    // Legacy conversion. The stat formula HEALTH = CON*10 + STR*2
-                    // dwarfs legacy max_hp values, so pin max HEALTH to max_hp
-                    // directly while picking STR/CON to drive the combat formula
-                    // (dmg = STR - target.CON/2) at roughly the old feel.
-                    mob_stats.set_stat(engine::CoreStat::STRENGTH, std::max(1, 6 + mob_template->power));
-                    mob_stats.set_stat(engine::CoreStat::CONSTITUTION, std::max(1, 10 + mob_template->defense));
-                    mob_stats.set_stat(engine::CoreStat::DEXTERITY, 10);
-                    mob_stats.max_resources[engine::ResourcePool::HEALTH] = mob_template->max_hp;
-                    mob_stats.current_resources[engine::ResourcePool::HEALTH] = mob_template->max_hp;
-                }
-                registry.emplace<engine::StatsComponent>(mob_entity, std::move(mob_stats));
-
-                // Copy the drop table onto the entity so the death handler can
-                // look it up without walking back to the template.
-                if (!mob_template->drops.empty()) {
-                    registry.emplace<engine::DropsComponent>(mob_entity,
-                        engine::DropsComponent{mob_template->drops});
-                }
-            }
-        }
-    }
+    world_.setup_player(character_data_);
+    add_initial_log_messages();
+    setup_ui();
 }
 
 void GameplayScene::add_initial_log_messages() {
@@ -253,10 +60,10 @@ void GameplayScene::add_initial_log_messages() {
     std::string race_name = "Unknown";
     std::string class_name = "Unknown";
 
-    if (auto race = get_engine()->get_race_registry().get(character_data_.race_id)) {
+    if (auto race = get_engine()->get_data().races.get(character_data_.race_id)) {
         race_name = race->name;
     }
-    if (auto char_class = get_engine()->get_class_registry().get(character_data_.class_id)) {
+    if (auto char_class = get_engine()->get_data().classes.get(character_data_.class_id)) {
         class_name = char_class->name;
     }
 
@@ -366,15 +173,15 @@ void GameplayScene::setup_ui() {
                 auto& registry = world_.get_registry();
                 auto player = world_.get_player_entity();
                 const auto* inv = registry.try_get<engine::InventoryComponent>(player);
-                const auto* item_reg = world_.get_item_registry();
+                const auto& items = world_.get_data().items;
                 bool any = false;
-                if (inv && item_reg) {
+                if (inv) {
                     for (const auto& slot : inv->slots) {
                         if (!slot.unique_item) continue;
                         if (!registry.valid(*slot.unique_item)) continue;
                         const auto* ic = registry.try_get<engine::ItemComponent>(*slot.unique_item);
                         if (!ic) continue;
-                        if (auto tmpl = item_reg->get(ic->item_id)) {
+                        if (auto tmpl = items.get(ic->item_id)) {
                             if (tmpl->equip_slot) { any = true; break; }
                         }
                     }
@@ -514,8 +321,8 @@ bool GameplayScene::handle_modal_event(const ftxui::Event& event) {
         // to the RingSlotChoice modal instead of queueing the action.
         auto& registry = world_.get_registry();
         const auto* inv = registry.try_get<engine::InventoryComponent>(player);
-        const auto* item_reg = world_.get_item_registry();
-        if (!inv || !item_reg) {
+        const auto& items = world_.get_data().items;
+        if (!inv) {
             modal_kind_ = engine::ui::InventoryModalKind::None;
             return true;
         }
@@ -526,7 +333,7 @@ bool GameplayScene::handle_modal_event(const ftxui::Event& event) {
         if (!item) return true;
         const auto* ic = registry.try_get<engine::ItemComponent>(*item);
         if (!ic) return true;
-        auto tmpl = item_reg->get(ic->item_id);
+        auto tmpl = items.get(ic->item_id);
         if (!tmpl || !tmpl->equip_slot) return true;
 
         if (*tmpl->equip_slot == engine::ItemSlotKind::RING) {
@@ -559,46 +366,6 @@ bool GameplayScene::handle_modal_event(const ftxui::Event& event) {
 void GameplayScene::update() {
     // Update all game systems (camera, AI, physics, etc.)
     world_.update_systems();
-
-    // Drain pending level-ups. AttackAction tags entities that crossed the
-    // XP threshold but can't apply the growth pattern itself because it would
-    // need a reference to the engine's GrowthPatternRegistry. The scene has
-    // that access, so it does the application here.
-    {
-        auto& registry = world_.get_registry();
-        auto& growth_registry = get_engine()->get_growth_pattern_registry();
-        auto view = registry.view<engine::PendingLevelUp, engine::StatsComponent>();
-        for (auto entity : view) {
-            auto& tag = view.get<engine::PendingLevelUp>(entity);
-            auto& stats = view.get<engine::StatsComponent>(entity);
-            const bool is_player = registry.all_of<engine::Player>(entity);
-
-            auto pattern = growth_registry.get(stats.growth_pattern_id);
-            for (int i = 0; i < tag.levels; ++i) {
-                stats.level_up();
-                std::unordered_map<engine::CoreStat, int> increases;
-                if (pattern) {
-                    increases = pattern->apply_level_up(stats, world_.get_rng());
-                }
-
-                if (is_player) {
-                    auto& log = world_.get_game_log();
-                    log.entry()
-                       .color(Color::YellowLight).bold()
-                       .text("You reach level " + std::to_string(stats.level) + "!")
-                       .log();
-                    for (const auto& [stat, delta] : increases) {
-                        if (delta == 0) continue;
-                        log.entry().color(Color::YellowLight)
-                           .text("  " + std::string(engine::get_stat_name(stat)) +
-                                 " +" + std::to_string(delta))
-                           .log();
-                    }
-                }
-            }
-            registry.remove<engine::PendingLevelUp>(entity);
-        }
-    }
 
     // If the player has died, snapshot their final stats and transition to
     // the game-over scene. The world is still alive — we just stop processing

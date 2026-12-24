@@ -49,9 +49,8 @@ ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action
     // Bump-attack: if a combatant occupies the target tile and the actor's
     // faction wants to attack them, swap this move for an AttackAction. Mirrors
     // the door-bump pattern above.
-    const auto* faction_registry = world.get_faction_registry();
     const auto* actor_faction_comp = registry.try_get<FactionComponent>(actor_);
-    if (faction_registry && actor_faction_comp) {
+    if (actor_faction_comp) {
         auto combatant_view = registry.view<Position, StatsComponent, FactionComponent>();
         for (auto target_entity : combatant_view) {
             if (target_entity == actor_) continue;
@@ -59,7 +58,7 @@ ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action
             if (target_pos.x != new_x || target_pos.y != new_y) continue;
 
             const auto& target_faction_comp = combatant_view.get<FactionComponent>(target_entity);
-            auto actor_faction = faction_registry->get(actor_faction_comp->faction_id);
+            auto actor_faction = world.get_data().factions.get(actor_faction_comp->faction_id);
             if (!actor_faction) break;
 
             if (actor_faction->get_response_to(target_faction_comp.faction_id) == FactionResponse::ATTACK) {
@@ -222,17 +221,11 @@ ActionResult AttackAction::execute(World& world, [[maybe_unused]] std::queue<std
     // top of base StatsComponent values; resource pool maxes (HP, mana)
     // still derive from base stats only, so wearing a CON-boosting
     // amulet hardens combat math without retroactively raising HP cap.
-    const auto* item_reg = world.get_item_registry();
-    int attacker_str = item_reg
-        ? effective_stat(registry, *item_reg, actor_, CoreStat::STRENGTH)
-        : attacker_stats->get_stat(CoreStat::STRENGTH);
-    int target_con = item_reg
-        ? effective_stat(registry, *item_reg, target_, CoreStat::CONSTITUTION)
-        : target_stats->get_stat(CoreStat::CONSTITUTION);
-    int weapon_damage = item_reg
-        ? equipment_damage_bonus(registry, *item_reg, actor_) : 0;
-    int armor_value = item_reg
-        ? equipment_defense_bonus(registry, *item_reg, target_) : 0;
+    const auto& items = world.get_data().items;
+    int attacker_str = effective_stat(registry, items, actor_, CoreStat::STRENGTH);
+    int target_con = effective_stat(registry, items, target_, CoreStat::CONSTITUTION);
+    int weapon_damage = equipment_damage_bonus(registry, items, actor_);
+    int armor_value = equipment_defense_bonus(registry, items, target_);
     int damage = std::max(1, attacker_str + weapon_damage - (target_con / 2) - armor_value);
 
     target_stats->modify_resource(ResourcePool::HEALTH, -damage);
@@ -282,21 +275,12 @@ ActionResult AttackAction::execute(World& world, [[maybe_unused]] std::queue<std
                 log.entry().dim().text(attacker_name + " slays " + target_name + ".").log();
             }
 
-            // XP and pending level-up tag on the attacker.
-            const bool leveled = attacker_stats->add_experience(constants::XP_REWARD_PER_KILL);
             if (attacker_is_player) {
                 log.entry().color(ftxui::Color::GreenLight)
                    .text("(+" + std::to_string(constants::XP_REWARD_PER_KILL) + " XP)")
                    .log();
             }
-            if (leveled) {
-                // Tag the attacker; the scene applies the growth pattern.
-                if (!registry.all_of<PendingLevelUp>(actor_)) {
-                    registry.emplace<PendingLevelUp>(actor_);
-                } else {
-                    registry.get<PendingLevelUp>(actor_).levels += 1;
-                }
-            }
+            world.award_experience(actor_, constants::XP_REWARD_PER_KILL);
 
             // Roll drops before destroying the target so we still have its
             // position. Each entry is an independent Bernoulli trial; on
@@ -314,17 +298,11 @@ ActionResult AttackAction::execute(World& world, [[maybe_unused]] std::queue<std
                                 : rng.range(entry.min_count, entry.max_count);
                     if (count <= 0) continue;
 
-                    bool stackable = false;
-                    if (item_reg) {
-                        if (auto tmpl = item_reg->get(entry.item_id)) {
-                            stackable = tmpl->is_stackable;
-                        } else {
-                            // Engine::validate_item_references rejects unknown
-                            // ids at load time, so this is only a safety net.
-                            continue;
-                        }
-                    }
-                    if (stackable) {
+                    // Engine::validate_item_references rejects unknown ids at
+                    // load time, so this is only a safety net.
+                    const auto tmpl = items.get(entry.item_id);
+                    if (!tmpl) continue;
+                    if (tmpl->is_stackable) {
                         world.spawn_ground_item(entry.item_id, drop_x, drop_y, count);
                     } else {
                         for (int i = 0; i < count; ++i) {
@@ -540,8 +518,8 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
     if (!registry.valid(actor_)) return {ActionResult::Status::Invalid, 0};
 
     auto* inv = registry.try_get<InventoryComponent>(actor_);
-    const auto* item_reg = world.get_item_registry();
-    if (!inv || !item_reg) return {ActionResult::Status::Invalid, 0};
+    const auto& items = world.get_data().items;
+    if (!inv) return {ActionResult::Status::Invalid, 0};
 
     const bool actor_is_player = registry.all_of<Player>(actor_);
     auto& log = world.get_game_log();
@@ -552,7 +530,7 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
 
     const auto* ic = registry.try_get<ItemComponent>(item_entity);
     if (!ic) return {ActionResult::Status::Invalid, 0};
-    auto tmpl = item_reg->get(ic->item_id);
+    auto tmpl = items.get(ic->item_id);
     if (!tmpl || !tmpl->equip_slot) {
         if (actor_is_player) {
             log.entry().color(ftxui::Color::YellowLight)
@@ -614,7 +592,7 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
         if (mh != equip.slots.end()) {
             // Check whether the currently-equipped main-hand is two-handed.
             if (const auto* mh_ic = registry.try_get<ItemComponent>(mh->second)) {
-                if (auto mh_tmpl = item_reg->get(mh_ic->item_id)) {
+                if (auto mh_tmpl = items.get(mh_ic->item_id)) {
                     if (mh_tmpl->two_handed) {
                         evictions.push_back(EquipmentSlot::MAIN_HAND);
                     }

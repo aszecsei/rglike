@@ -5,6 +5,7 @@
 #include "terrain.h"
 #include "well512.h"
 #include <memory>
+#include <string>
 #include <vector>
 #include <functional>
 
@@ -19,6 +20,7 @@ struct EntitySpawn {
 
 // Map builder state - used during map construction
 struct MapBuilderState {
+    std::string name;  // Display name; set by whoever runs the chain
     int width;
     int height;
     int depth;

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <map>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <optional>
 #include <vector>
 
@@ -18,7 +20,7 @@ public:
     }
 
     // Get item by ID
-    [[nodiscard]] std::optional<T> get(const std::string& id) const {
+    [[nodiscard]] std::optional<T> get(std::string_view id) const {
         auto it = items_.find(id);
         if (it != items_.end()) {
             return it->second;
@@ -27,7 +29,7 @@ public:
     }
 
     // Check if item exists
-    [[nodiscard]] bool has(const std::string& id) const {
+    [[nodiscard]] bool has(std::string_view id) const {
         return items_.find(id) != items_.end();
     }
 
@@ -52,7 +54,7 @@ public:
     }
 
 private:
-    std::map<std::string, T> items_;
+    std::map<std::string, T, std::less<>> items_;
 };
 
 } // namespace engine

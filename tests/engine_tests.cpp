@@ -46,13 +46,13 @@ void check_letters(const engine::InventoryComponent& inv) {
 }
 
 void equip_with_full_bag() {
-    engine::ItemRegistry items;
+    engine::GameData data;
+    auto& items = data.items;
     items.register_item("sword", make_item("sword", engine::ItemSlotKind::MAIN_HAND));
     items.register_item("shield", make_item("shield", engine::ItemSlotKind::OFF_HAND));
     items.register_item("greatsword", make_item("greatsword", engine::ItemSlotKind::MAIN_HAND, true));
 
-    engine::World world(10, 10, "test");
-    world.set_item_registry(&items);
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
     auto& registry = world.get_registry();
     const auto player = world.get_player_entity();
     auto& inv = registry.emplace<engine::InventoryComponent>(player);
@@ -176,6 +176,130 @@ void logger_has_no_console() {
     }
 }
 
+engine::Mob make_mob(const std::string& name) {
+    engine::Mob mob;
+    mob.name = name;
+    mob.glyph = "m";
+    mob.max_hp = 1;
+    return mob;
+}
+
+void map_entities() {
+    engine::GameData data;
+    data.mobs.register_item("rat", make_mob("Rat"));
+    engine::Prop door;
+    door.name = "Door";
+    door.glyph = "+";
+    door.blocks_movement = true;
+    door.open_glyph = "'";
+    data.props.register_item("door", door);
+
+    engine::MapBuilderState map(10, 8);
+    map.name = "Cellar";
+    map.player_start_position = {2, 3};
+    map.entity_spawns = {{.position = {4, 4}, .type = "door"},
+                         {.position = {5, 5}, .type = "rat"},
+                         {.position = {6, 6}, .type = "missing"}};
+    engine::World world(data, map, 1);
+    const auto& registry = world.get_registry();
+
+    check(world.get_map_name() == "Cellar", "map name is kept");
+    check(world.get_width() == 10 && world.get_height() == 8, "map size is kept");
+    const auto start = world.get_player_position();
+    check(start.x == 2 && start.y == 3, "player is at the start position");
+
+    const auto doors = world.get_entities_at(4, 4);
+    check(doors.size() == 1 && registry.all_of<engine::Door, engine::BlocksMovement>(doors.front()),
+          "door is spawned");
+    const auto rats = world.get_entities_at(5, 5);
+    check(rats.size() == 1 &&
+              registry.all_of<engine::StatsComponent, engine::FactionComponent, engine::ActionCooldown>(rats.front()),
+          "mob is spawned");
+    check(world.get_entities_at(6, 6).empty(), "unknown spawn is skipped");
+    check(world.spawn_mob("door", {1, 1}) == entt::null, "a prop is not a mob");
+    check(world.spawn_prop("rat", {1, 1}) == entt::null, "a mob is not a prop");
+}
+
+void create_item() {
+    engine::GameData data;
+    data.items.register_item("sword", make_item("sword", engine::ItemSlotKind::MAIN_HAND));
+    engine::Item gold;
+    gold.name = "Gold";
+    gold.glyph = "$";
+    gold.is_stackable = true;
+    data.items.register_item("gold", gold);
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
+    const auto& registry = world.get_registry();
+
+    const auto sword = world.create_item("sword");
+    check(registry.all_of<engine::Renderable, engine::NameComponent, engine::ItemComponent>(sword),
+          "item has its display and item components");
+    check(!registry.any_of<engine::Position, engine::Carried>(sword), "new item is nowhere");
+    check(world.create_item("missing") == entt::null, "unknown item is not created");
+
+    const auto count_at = [&](std::string_view id, int count) {
+        const auto e = world.spawn_ground_item(id, 1, 1, count);
+        return registry.get<engine::ItemComponent>(e).count;
+    };
+    check(count_at("gold", 5) == 5, "stack keeps its count");
+    check(count_at("sword", 5) == 1, "non-stackable item has a count of 1");
+    check(world.spawn_ground_item("missing", 1, 1) == entt::null, "unknown ground item is not created");
+}
+
+void player_setup() {
+    engine::Engine game;
+    game.load_data_files(RGLIKE_DATA_DIR);
+    const auto& data = game.get_data();
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
+    world.setup_player({.name = "Test", .race_id = "dwarf", .class_id = "warrior"});
+    const auto& registry = world.get_registry();
+    const auto player = world.get_player_entity();
+
+    const auto& stats = registry.get<engine::StatsComponent>(player);
+    check(stats.get_stat(engine::CoreStat::STRENGTH) == 17, "race and class bonuses are applied");
+    check(stats.growth_pattern_id == "warrior_growth", "class growth pattern is used");
+
+    const auto cls = data.classes.get("warrior");
+    const auto& equip = registry.get<engine::EquipmentComponent>(player);
+    check(cls && equip.slots.size() == cls->starting_equipment.size(), "all starting gear is worn");
+    for (const auto& [slot, item] : equip.slots) {
+        const auto* carried = registry.try_get<engine::Carried>(item);
+        const auto* equipped = registry.try_get<engine::Equipped>(item);
+        check(carried && carried->owner == player, "worn gear is carried by the player");
+        check(equipped && equipped->owner == player && equipped->slot == slot, "worn gear knows its slot");
+    }
+    check(registry.get<engine::InventoryComponent>(player).slots.size() == 1, "bag has the starting items");
+}
+
+void level_up_in_combat() {
+    engine::GameData data;
+    data.mobs.register_item("rat", make_mob("Rat"));
+    engine::StatGrowthPattern growth;
+    growth.growth_rates[engine::CoreStat::STRENGTH] = 1.0F;
+    data.growth.register_item("strong", growth);
+    engine::CharacterClass cls;
+    cls.growth_pattern_id = "strong";
+    data.classes.register_item("fighter", cls);
+
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
+    world.setup_player({.class_id = "fighter"});
+    const auto player = world.get_player_entity();
+    auto& stats = world.get_registry().get<engine::StatsComponent>(player);
+    stats.experience = stats.experience_to_next_level - 1;
+
+    const auto rat = world.spawn_mob("rat", {1, 0});
+    world.apply_player_action(std::make_unique<engine::AttackAction>(player, rat));
+    check(!world.get_registry().valid(rat), "rat is dead");
+    check(stats.level == 2, "the kill levels the player up without a scene");
+    check(stats.get_stat(engine::CoreStat::STRENGTH) > 10, "growth pattern is applied");
+
+    // 150 XP to reach level 3, then 225 to reach level 4.
+    stats.experience = 0;
+    world.award_experience(player, 380);
+    check(stats.level == 4, "one award can give several levels");
+    check(stats.experience == 5, "left-over experience is kept");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -185,6 +309,10 @@ int main(int argc, char** argv) {
         else if (name == "town_start_position") town_start_position();
         else if (name == "item_references") item_references();
         else if (name == "logger_has_no_console") logger_has_no_console();
+        else if (name == "map_entities") map_entities();
+        else if (name == "create_item") create_item();
+        else if (name == "player_setup") player_setup();
+        else if (name == "level_up_in_combat") level_up_in_combat();
         else check(false, "unknown test '" + std::string(name) + "'");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAILED: unexpected exception: %s\n", e.what());

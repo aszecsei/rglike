@@ -14,8 +14,8 @@ CharacterBuilderScene::CharacterBuilderScene(engine::Engine* engine)
 
 void CharacterBuilderScene::on_enter() {
     // Load races and classes from registries
-    auto& race_registry = get_engine()->get_race_registry();
-    auto& class_registry = get_engine()->get_class_registry();
+    const auto& race_registry = get_engine()->get_data().races;
+    const auto& class_registry = get_engine()->get_data().classes;
 
     race_ids_ = race_registry.get_all_ids();
     for (const auto& id : race_ids_) {
@@ -191,7 +191,7 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
             return "Select a race to see its description and stat modifiers.";
         }
 
-        auto& registry = get_engine()->get_race_registry();
+        const auto& registry = get_engine()->get_data().races;
         if (auto race = registry.get(race_ids_[race_index_])) {
             std::string info = race->description + "\n\n";
             info += "Stat Modifiers:\n";
@@ -214,8 +214,8 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
             return "Select a class to see its description and growth rates.";
         }
 
-        auto& class_registry = get_engine()->get_class_registry();
-        auto& growth_registry = get_engine()->get_growth_pattern_registry();
+        const auto& class_registry = get_engine()->get_data().classes;
+        const auto& growth_registry = get_engine()->get_data().growth;
 
         if (auto char_class = class_registry.get(class_ids_[class_index_])) {
             std::string info = char_class->description + "\n\n";

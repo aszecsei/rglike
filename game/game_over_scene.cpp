@@ -20,10 +20,10 @@ GameOverScene::GameOverScene(engine::Engine* engine,
     // Resolve race + class display names for the summary.
     std::string race_name = character_data_.race_id;
     std::string class_name = character_data_.class_id;
-    if (auto race = engine->get_race_registry().get(character_data_.race_id)) {
+    if (auto race = engine->get_data().races.get(character_data_.race_id)) {
         race_name = race->name;
     }
-    if (auto cls = engine->get_class_registry().get(character_data_.class_id)) {
+    if (auto cls = engine->get_data().classes.get(character_data_.class_id)) {
         class_name = cls->name;
     }
 
