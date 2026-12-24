@@ -11,7 +11,9 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <sol/sol.hpp>
 #include <spdlog/spdlog.h>
+#include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace engine {
 
@@ -65,6 +67,10 @@ public:
     RaceRegistry& get_race_registry() { return race_registry_; }
     CharacterClassRegistry& get_class_registry() { return class_registry_; }
 
+    // When set, every new game uses this seed instead of a random one.
+    void set_fixed_seed(std::optional<std::uint32_t> seed) { fixed_seed_ = seed; }
+    [[nodiscard]] std::optional<std::uint32_t> get_fixed_seed() const { return fixed_seed_; }
+
     [[nodiscard]] bool loaded() const { return loaded_; }
 
 private:
@@ -86,6 +92,7 @@ private:
     GrowthPatternRegistry growth_pattern_registry_;
     RaceRegistry race_registry_;
     CharacterClassRegistry class_registry_;
+    std::optional<std::uint32_t> fixed_seed_;
     bool running_ = false;
     bool loaded_ = false;
 };

@@ -100,6 +100,7 @@ add_subdirectory(libs)
 
 # Add game subdirectory
 add_subdirectory(game)
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT rglike)
 
 option(RGLIKE_BUILD_TESTS "Build the engine tests" ON)
 if(RGLIKE_BUILD_TESTS)
