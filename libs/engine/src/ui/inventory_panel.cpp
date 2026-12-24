@@ -208,9 +208,9 @@ std::vector<Element> render_equipment_rows(const World& world,
 // the unequip modal to render rows and to translate the picked letter back
 // to a slot.
 struct UnequipEntry {
-    char letter;
-    EquipmentSlot slot;
-    entt::entity entity;
+    char letter = 0;
+    EquipmentSlot slot = EquipmentSlot::MAIN_HAND;
+    entt::entity entity = entt::null;
 };
 std::vector<UnequipEntry> live_unequip_entries(const World& world) {
     std::vector<UnequipEntry> out;

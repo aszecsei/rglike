@@ -70,12 +70,14 @@ inline constexpr std::array<CoreStatInfo, 12> CORE_STATS = {{
     {.stat = CoreStat::COMPOSURE, .key = "composure", .name = "Composure"},
 }};
 
-static_assert([] {
+// A named function because cppcheck can't parse a lambda in static_assert.
+constexpr bool core_stats_in_enum_order() {
     for (std::size_t i = 0; i < CORE_STATS.size(); ++i) {
         if (static_cast<std::size_t>(CORE_STATS[i].stat) != i) return false;
     }
     return true;
-}(), "CORE_STATS must be in enum order");
+}
+static_assert(core_stats_in_enum_order(), "CORE_STATS must be in enum order");
 
 // One value per core stat, zero unless set.
 template<typename T>
