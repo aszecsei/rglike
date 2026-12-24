@@ -2,7 +2,6 @@
 
 #include "stats.h"
 #include <entt/entt.hpp>
-#include <unordered_map>
 
 namespace engine {
 
@@ -10,7 +9,7 @@ namespace engine {
 struct LevelUpEvent {
     entt::entity entity;                        // The entity that leveled up
     int new_level;                              // The new level
-    std::unordered_map<CoreStat, int> stat_increases;  // Stats that were increased and by how much
+    StatArray<int> stat_increases;              // How much each stat increased
 };
 
 // Event emitted when an entity gains experience

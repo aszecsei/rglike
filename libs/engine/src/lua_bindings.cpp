@@ -56,23 +56,14 @@ static ftxui::Color parse_rgb_color(sol::table color_table) {
     return ftxui::Color::RGB(color_table[1], color_table[2], color_table[3]);
 }
 
-// Helper: read any subset of the 12 core stats from a sol::table into a map.
-// Keys are the canonical lowercase stat names already used in races/classes.
-// Unrecognized keys are ignored here — callers that want to flag them (e.g.
-// CreateClass for unknown starting_loadout keys) inspect the table directly.
-static void parse_core_stat_map(const sol::table& table, std::unordered_map<CoreStat, int>& out) {
-    if (auto v = table.get<sol::optional<int>>("strength"))     out[CoreStat::STRENGTH]     = *v;
-    if (auto v = table.get<sol::optional<int>>("dexterity"))    out[CoreStat::DEXTERITY]    = *v;
-    if (auto v = table.get<sol::optional<int>>("constitution")) out[CoreStat::CONSTITUTION] = *v;
-    if (auto v = table.get<sol::optional<int>>("intelligence")) out[CoreStat::INTELLIGENCE] = *v;
-    if (auto v = table.get<sol::optional<int>>("cunning"))      out[CoreStat::CUNNING]      = *v;
-    if (auto v = table.get<sol::optional<int>>("focus"))        out[CoreStat::FOCUS]        = *v;
-    if (auto v = table.get<sol::optional<int>>("faith"))        out[CoreStat::FAITH]        = *v;
-    if (auto v = table.get<sol::optional<int>>("attunement"))   out[CoreStat::ATTUNEMENT]   = *v;
-    if (auto v = table.get<sol::optional<int>>("resilience"))   out[CoreStat::RESILIENCE]   = *v;
-    if (auto v = table.get<sol::optional<int>>("presence"))     out[CoreStat::PRESENCE]     = *v;
-    if (auto v = table.get<sol::optional<int>>("charisma"))     out[CoreStat::CHARISMA]     = *v;
-    if (auto v = table.get<sol::optional<int>>("composure"))    out[CoreStat::COMPOSURE]    = *v;
+// Helper: read any subset of the core stats from a sol::table. Stats missing
+// from the table keep their value in `out`. Unrecognized keys are ignored here;
+// callers that want to flag them inspect the table directly.
+template<typename T>
+static void parse_core_stats(const sol::table& table, StatArray<T>& out) {
+    for (const auto& info : CORE_STATS) {
+        if (auto v = table.get<sol::optional<T>>(info.key)) out[info.stat] = *v;
+    }
 }
 
 // Helper to register a function in a table with its documentation
@@ -245,19 +236,13 @@ void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_
                 const sol::table& stats_table = *stats_opt;
                 Stats stats;
 
-                // Set core stats if provided
-                if (auto val = stats_table.get<sol::optional<int>>("strength")) stats.set_stat(CoreStat::STRENGTH, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("dexterity")) stats.set_stat(CoreStat::DEXTERITY, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("constitution")) stats.set_stat(CoreStat::CONSTITUTION, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("intelligence")) stats.set_stat(CoreStat::INTELLIGENCE, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("cunning")) stats.set_stat(CoreStat::CUNNING, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("focus")) stats.set_stat(CoreStat::FOCUS, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("faith")) stats.set_stat(CoreStat::FAITH, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("attunement")) stats.set_stat(CoreStat::ATTUNEMENT, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("resilience")) stats.set_stat(CoreStat::RESILIENCE, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("presence")) stats.set_stat(CoreStat::PRESENCE, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("charisma")) stats.set_stat(CoreStat::CHARISMA, *val);
-                if (auto val = stats_table.get<sol::optional<int>>("composure")) stats.set_stat(CoreStat::COMPOSURE, *val);
+                // Set core stats if provided. set_stat clamps them and
+                // updates the resource pools.
+                auto core_stats = stats.core_stats;
+                parse_core_stats(stats_table, core_stats);
+                for (const auto& info : CORE_STATS) {
+                    stats.set_stat(info.stat, core_stats[info.stat]);
+                }
 
                 // Optional level range for random spawning
                 mob.min_level = stats_table.get_or("min_level", 1);
@@ -384,7 +369,7 @@ void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_
 
             sol::optional<sol::table> stat_bonuses_opt = item_table["stat_bonuses"];
             if (stat_bonuses_opt) {
-                parse_core_stat_map(*stat_bonuses_opt, item.stat_bonuses);
+                parse_core_stats(*stat_bonuses_opt, item.stat_bonuses);
             }
 
             // Equippable + stackable is incoherent: equipped items live as
@@ -477,19 +462,7 @@ void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_
             // Parse stat modifiers if provided
             sol::optional<sol::table> mods_opt = race_table["stat_modifiers"];
             if (mods_opt) {
-                const sol::table& mods = *mods_opt;
-                if (auto val = mods.get<sol::optional<int>>("strength")) race.stat_modifiers[CoreStat::STRENGTH] = *val;
-                if (auto val = mods.get<sol::optional<int>>("dexterity")) race.stat_modifiers[CoreStat::DEXTERITY] = *val;
-                if (auto val = mods.get<sol::optional<int>>("constitution")) race.stat_modifiers[CoreStat::CONSTITUTION] = *val;
-                if (auto val = mods.get<sol::optional<int>>("intelligence")) race.stat_modifiers[CoreStat::INTELLIGENCE] = *val;
-                if (auto val = mods.get<sol::optional<int>>("cunning")) race.stat_modifiers[CoreStat::CUNNING] = *val;
-                if (auto val = mods.get<sol::optional<int>>("focus")) race.stat_modifiers[CoreStat::FOCUS] = *val;
-                if (auto val = mods.get<sol::optional<int>>("faith")) race.stat_modifiers[CoreStat::FAITH] = *val;
-                if (auto val = mods.get<sol::optional<int>>("attunement")) race.stat_modifiers[CoreStat::ATTUNEMENT] = *val;
-                if (auto val = mods.get<sol::optional<int>>("resilience")) race.stat_modifiers[CoreStat::RESILIENCE] = *val;
-                if (auto val = mods.get<sol::optional<int>>("presence")) race.stat_modifiers[CoreStat::PRESENCE] = *val;
-                if (auto val = mods.get<sol::optional<int>>("charisma")) race.stat_modifiers[CoreStat::CHARISMA] = *val;
-                if (auto val = mods.get<sol::optional<int>>("composure")) race.stat_modifiers[CoreStat::COMPOSURE] = *val;
+                parse_core_stats(*mods_opt, race.stat_modifiers);
             }
 
             data.races.register_item(id, race);
@@ -518,7 +491,7 @@ void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_
             // Parse starting stat bonuses if provided
             sol::optional<sol::table> stats_opt = class_table["starting_stats"];
             if (stats_opt) {
-                parse_core_stat_map(*stats_opt, char_class.starting_stats);
+                parse_core_stats(*stats_opt, char_class.starting_stats);
             }
 
             // Parse starting loadout (worn equipment + bag contents). The
@@ -604,19 +577,7 @@ void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_
             // Parse growth rates (0.0 - 1.0 floats)
             sol::optional<sol::table> rates_opt = pattern_table["growth_rates"];
             if (rates_opt) {
-                const sol::table& rates = *rates_opt;
-                if (auto val = rates.get<sol::optional<float>>("strength")) pattern.growth_rates[CoreStat::STRENGTH] = *val;
-                if (auto val = rates.get<sol::optional<float>>("dexterity")) pattern.growth_rates[CoreStat::DEXTERITY] = *val;
-                if (auto val = rates.get<sol::optional<float>>("constitution")) pattern.growth_rates[CoreStat::CONSTITUTION] = *val;
-                if (auto val = rates.get<sol::optional<float>>("intelligence")) pattern.growth_rates[CoreStat::INTELLIGENCE] = *val;
-                if (auto val = rates.get<sol::optional<float>>("cunning")) pattern.growth_rates[CoreStat::CUNNING] = *val;
-                if (auto val = rates.get<sol::optional<float>>("focus")) pattern.growth_rates[CoreStat::FOCUS] = *val;
-                if (auto val = rates.get<sol::optional<float>>("faith")) pattern.growth_rates[CoreStat::FAITH] = *val;
-                if (auto val = rates.get<sol::optional<float>>("attunement")) pattern.growth_rates[CoreStat::ATTUNEMENT] = *val;
-                if (auto val = rates.get<sol::optional<float>>("resilience")) pattern.growth_rates[CoreStat::RESILIENCE] = *val;
-                if (auto val = rates.get<sol::optional<float>>("presence")) pattern.growth_rates[CoreStat::PRESENCE] = *val;
-                if (auto val = rates.get<sol::optional<float>>("charisma")) pattern.growth_rates[CoreStat::CHARISMA] = *val;
-                if (auto val = rates.get<sol::optional<float>>("composure")) pattern.growth_rates[CoreStat::COMPOSURE] = *val;
+                parse_core_stats(*rates_opt, pattern.growth_rates);
             }
 
             data.growth.register_item(id, pattern);

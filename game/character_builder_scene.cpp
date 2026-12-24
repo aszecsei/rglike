@@ -196,9 +196,10 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
             std::string info = race->description + "\n\n";
             info += "Stat Modifiers:\n";
 
-            for (const auto& [stat, modifier] : race->stat_modifiers) {
+            for (const auto& core : engine::CORE_STATS) {
+                const int modifier = race->stat_modifiers[core.stat];
                 if (modifier != 0) {
-                    info += "  " + std::string(engine::get_stat_name(stat)) + ": ";
+                    info += "  " + std::string(core.name) + ": ";
                     if (modifier > 0) info += '+';
                     info += std::to_string(modifier) + "\n";
                 }
@@ -221,24 +222,25 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
             std::string info = char_class->description + "\n\n";
 
             // Show starting stat bonuses
-            if (!char_class->starting_stats.empty()) {
-                info += "Starting Bonuses:\n";
-                for (const auto& [stat, bonus] : char_class->starting_stats) {
-                    if (bonus != 0) {
-                        info += "  " + std::string(engine::get_stat_name(stat)) + ": +";
-                        info += std::to_string(bonus) + "\n";
-                    }
+            std::string bonuses;
+            for (const auto& core : engine::CORE_STATS) {
+                const int bonus = char_class->starting_stats[core.stat];
+                if (bonus != 0) {
+                    bonuses += "  " + std::string(core.name) + ": +";
+                    bonuses += std::to_string(bonus) + "\n";
                 }
-                info += '\n';
             }
+            if (!bonuses.empty()) info += "Starting Bonuses:\n" + bonuses + "\n";
 
             // Show growth rates
             if (!char_class->growth_pattern_id.empty()) {
                 if (auto pattern = growth_registry.get(char_class->growth_pattern_id)) {
                     info += "Growth Rates (chance to increase on level up):\n";
-                    for (const auto& [stat, rate] : pattern->growth_rates) {
+                    for (const auto& core : engine::CORE_STATS) {
+                        const float rate = pattern->growth_rates[core.stat];
+                        if (rate <= 0.0F) continue;
                         int percentage = static_cast<int>(rate * 100);
-                        info += "  " + std::string(engine::get_stat_name(stat)) + ": ";
+                        info += "  " + std::string(core.name) + ": ";
                         info += std::to_string(percentage) + "%\n";
                     }
                 }

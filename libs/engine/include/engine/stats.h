@@ -1,6 +1,8 @@
 #pragma once
 
 #include "well512.h"
+#include <array>
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <cmath>
@@ -44,6 +46,44 @@ enum class CoreStat {
     PRESENCE,       // Social Blunt
     CHARISMA,       // Social Finesse
     COMPOSURE       // Social Defense
+};
+
+struct CoreStatInfo {
+    CoreStat stat;
+    const char* key;   // Field name in Lua data files
+    const char* name;  // Display name
+};
+
+// The one list of core stats, in enum order. Iterate this to visit every stat.
+inline constexpr std::array<CoreStatInfo, 12> CORE_STATS = {{
+    {.stat = CoreStat::STRENGTH, .key = "strength", .name = "Strength"},
+    {.stat = CoreStat::DEXTERITY, .key = "dexterity", .name = "Dexterity"},
+    {.stat = CoreStat::CONSTITUTION, .key = "constitution", .name = "Constitution"},
+    {.stat = CoreStat::INTELLIGENCE, .key = "intelligence", .name = "Intelligence"},
+    {.stat = CoreStat::CUNNING, .key = "cunning", .name = "Wisdom"},
+    {.stat = CoreStat::FOCUS, .key = "focus", .name = "Focus"},
+    {.stat = CoreStat::FAITH, .key = "faith", .name = "Power"},
+    {.stat = CoreStat::ATTUNEMENT, .key = "attunement", .name = "Attunement"},
+    {.stat = CoreStat::RESILIENCE, .key = "resilience", .name = "Resilience"},
+    {.stat = CoreStat::PRESENCE, .key = "presence", .name = "Presence"},
+    {.stat = CoreStat::CHARISMA, .key = "charisma", .name = "Charisma"},
+    {.stat = CoreStat::COMPOSURE, .key = "composure", .name = "Composure"},
+}};
+
+static_assert([] {
+    for (std::size_t i = 0; i < CORE_STATS.size(); ++i) {
+        if (static_cast<std::size_t>(CORE_STATS[i].stat) != i) return false;
+    }
+    return true;
+}(), "CORE_STATS must be in enum order");
+
+// One value per core stat, zero unless set.
+template<typename T>
+struct StatArray {
+    std::array<T, CORE_STATS.size()> values{};
+
+    constexpr T& operator[](CoreStat stat) { return values[static_cast<std::size_t>(stat)]; }
+    constexpr const T& operator[](CoreStat stat) const { return values[static_cast<std::size_t>(stat)]; }
 };
 
 // Resource pools derived from stats
@@ -105,25 +145,6 @@ constexpr StatType get_stat_type(CoreStat stat) {
     return StatType::BLUNT;
 }
 
-// Get string name for core stat
-constexpr const char* get_stat_name(CoreStat stat) {
-    switch (stat) {
-        case CoreStat::STRENGTH: return "Strength";
-        case CoreStat::DEXTERITY: return "Dexterity";
-        case CoreStat::CONSTITUTION: return "Constitution";
-        case CoreStat::INTELLIGENCE: return "Intelligence";
-        case CoreStat::CUNNING: return "Wisdom";
-        case CoreStat::FOCUS: return "Focus";
-        case CoreStat::FAITH: return "Power";
-        case CoreStat::ATTUNEMENT: return "Attunement";
-        case CoreStat::RESILIENCE: return "Resilience";
-        case CoreStat::PRESENCE: return "Presence";
-        case CoreStat::CHARISMA: return "Charisma";
-        case CoreStat::COMPOSURE: return "Composure";
-    }
-    return "Unknown";
-}
-
 // Get string name for resource pool
 constexpr const char* get_resource_name(ResourcePool pool) {
     switch (pool) {
@@ -139,7 +160,7 @@ constexpr const char* get_resource_name(ResourcePool pool) {
 // Stats component - holds all character stats
 struct Stats {
     // Core stats (0-100 range)
-    std::unordered_map<CoreStat, int> core_stats;
+    StatArray<int> core_stats;
 
     // Resource pools (current/max)
     std::unordered_map<ResourcePool, int> current_resources;
@@ -152,18 +173,7 @@ struct Stats {
 
     Stats() {
         // Initialize all core stats to 10 (baseline)
-        core_stats[CoreStat::STRENGTH] = 10;
-        core_stats[CoreStat::DEXTERITY] = 10;
-        core_stats[CoreStat::CONSTITUTION] = 10;
-        core_stats[CoreStat::INTELLIGENCE] = 10;
-        core_stats[CoreStat::CUNNING] = 10;
-        core_stats[CoreStat::FOCUS] = 10;
-        core_stats[CoreStat::FAITH] = 10;
-        core_stats[CoreStat::ATTUNEMENT] = 10;
-        core_stats[CoreStat::RESILIENCE] = 10;
-        core_stats[CoreStat::PRESENCE] = 10;
-        core_stats[CoreStat::CHARISMA] = 10;
-        core_stats[CoreStat::COMPOSURE] = 10;
+        core_stats.values.fill(10);
 
         // Initialize resources
         calculate_max_resources();
@@ -172,9 +182,7 @@ struct Stats {
 
     // Get a core stat value (clamped to 0-100)
     [[nodiscard]] int get_stat(CoreStat stat) const {
-        auto it = core_stats.find(stat);
-        if (it == core_stats.end()) return 0;
-        return std::clamp(it->second, 0, 100);
+        return std::clamp(core_stats[stat], 0, 100);
     }
 
     // Set a core stat value (clamped to 0-100)
@@ -281,21 +289,22 @@ struct Stats {
 // Stat growth pattern for classes/archetypes
 struct StatGrowthPattern {
     std::string name;
-    std::unordered_map<CoreStat, float> growth_rates; // 0.0 to 1.0, determines random stat increase on level up
+    StatArray<float> growth_rates; // 0.0 to 1.0, determines random stat increase on level up
 
     // Apply this growth pattern on level up using WELL512 RNG
-    // Returns the stats that were increased
-    std::unordered_map<CoreStat, int> apply_level_up(Stats& stats, WELL512& rng) const {
-        std::unordered_map<CoreStat, int> increases;
+    // Returns how much each stat increased.
+    // Stats roll in enum order, so a seed gives the same result on every platform.
+    StatArray<int> apply_level_up(Stats& stats, WELL512& rng) const {
+        StatArray<int> increases;
 
-        for (const auto& [stat, rate] : growth_rates) {
+        for (const auto& info : CORE_STATS) {
             // Random chance based on growth rate
             double roll = rng.uniform();
-            if (roll < rate) {
+            if (roll < growth_rates[info.stat]) {
                 // Random increase of 1-3 points
                 int increase = rng.range(1, 3);
-                stats.modify_stat(stat, increase);
-                increases[stat] = increase;
+                stats.modify_stat(info.stat, increase);
+                increases[info.stat] = increase;
             }
         }
 
