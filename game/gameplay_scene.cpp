@@ -25,7 +25,7 @@ using namespace ftxui;
 
 GameplayScene::GameplayScene(engine::Engine* engine, engine::CharacterCreationData character_data)
     : engine::Scene(engine), character_data_(std::move(character_data)),
-      seed_(std::random_device{}()),
+      seed_(engine->get_fixed_seed().value_or(std::random_device{}())),
       // Offset the seed so combat rolls don't replay the map's random sequence.
       world_(100, 50, "The Town of Millhaven", seed_ ^ 0x9E3779B9U) {
 

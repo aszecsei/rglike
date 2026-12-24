@@ -22,13 +22,26 @@ make
 # if you're using ninja:
 ninja
 # etc
-./game/game
+cd game
+./rglike
 ```
+
+The game loads `data` from, and writes `logs` to, the directory you run it from.
+With Visual Studio and other multi-config generators, the executable is in
+`game/Debug` or `game/Release` instead of `game`.
+
+Options:
+
+- `--seed <number>`: use this seed for every new game. The seed of each game is
+  written to `logs/engine.log`, so you can use it to replay a map.
+- `--data <directory>`: load game data from another directory. For example, use
+  the repository's `data` directory to test edits without rebuilding.
 
 To run the tests, run `ctest --output-on-failure` in the `build` directory (add
 `-C Debug` for Visual Studio builds).
 
-For use with Visual Studio, open `rglike.sln` in the `build` directory.
+For use with Visual Studio, open `rglike.sln` (`rglike.slnx` in Visual Studio
+2026) in the `build` directory and start debugging.
 
 ## Third-Party Libraries
 
@@ -44,11 +57,3 @@ either CMake's FetchContent system or Cargo. Specifically:
   - [sol2](https://github.com/ThePhD/sol2)
 
 Please consider supporting the maintainers of these libraries!
-
-## Known Issues
-
-### Visual Studio
-
-When opening the `.sln`, you may find the build process not working with error `Unable to start program '{Directory}\Debug\ALL_BUILD'. Access is denied.`.  This is because the default startup project is `ALL_BUILD`, but you actually want to choose `rglike`. Follow `Local Windows Debugger (Dropdown) > Configure Startup Projects... -> Single Startup Project > rglike`.
-
-Now that the project is running, you may find data isn't properly populating. In some versions of Visual Studio, it will run from the working directory rather than the output directory. To solve this, enter the `rglike` project properties (Right click the `rglike` project in `Solution Explorer` and then select `Properties`.) Once there: `Configuration Properties > Build Events > Post-Build Event -> Command Line (Drop Down) > Edit`. In the resulting editor, under the `setlocal` line, then duplicate the `cmake` command line. In the duplicated command, remove `Debug` in the path. 
