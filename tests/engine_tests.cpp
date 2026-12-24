@@ -5,6 +5,7 @@
 #include <spdlog/sinks/basic_file_sink.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -350,6 +351,83 @@ void level_up_in_combat() {
     check(stats.experience == 5, "left-over experience is kept");
 }
 
+// The expected values replay the rolls in enum order. Another order gives
+// different increases for the same seed.
+void level_up_roll_order() {
+    engine::StatGrowthPattern growth;
+    // Set in reverse, so that insertion order can't pass for enum order.
+    for (std::size_t i = engine::CORE_STATS.size(); i-- > 0;) {
+        growth.growth_rates[engine::CORE_STATS[i].stat] = 0.5F;
+    }
+
+    for (std::uint32_t seed = 0; seed < 20; ++seed) {
+        engine::Stats stats;
+        engine::WELL512 rng(seed);
+        const auto increases = growth.apply_level_up(stats, rng);
+
+        engine::WELL512 replay(seed);
+        for (const auto& info : engine::CORE_STATS) {
+            const int expected = replay.uniform() < 0.5 ? replay.range(1, 3) : 0;
+            check(increases[info.stat] == expected, std::string(info.key) + " rolls in enum order");
+            check(stats.get_stat(info.stat) == 10 + expected, std::string(info.key) + " gets its increase");
+        }
+    }
+}
+
+// Every kind of stat table must read all the stats.
+void lua_stat_tables() {
+    namespace fs = std::filesystem;
+    std::string stats;
+    std::string rates;
+    int value = 20;
+    for (const auto& info : engine::CORE_STATS) {
+        stats += std::string(info.key) + " = " + std::to_string(value) + ", ";
+        rates += std::string(info.key) + " = " + std::to_string(value) + " / 64, ";
+        ++value;
+    }
+
+    const fs::path dir = "test_stat_data";
+    fs::remove_all(dir);
+    fs::create_directory(dir);
+    std::ofstream(dir / "stats.lua")
+        << "Engine.CreateMob({ id = 'x', name = 'X', glyph = 'x', fg_color = {1, 1, 1}, vision_range = 1, stats = { "
+        << stats << "} })\n"
+        << "Engine.CreateMob({ id = 'partial', name = 'X', glyph = 'x', fg_color = {1, 1, 1}, vision_range = 1, "
+        << "stats = { strength = 150 } })\n"
+        << "Engine.CreateItem({ id = 'x', glyph = 'x', fg_color = {1, 1, 1}, stat_bonuses = { " << stats << "} })\n"
+        << "Engine.CreateRace({ id = 'x', name = 'X', stat_modifiers = { " << stats << "} })\n"
+        << "Engine.CreateClass({ id = 'x', name = 'X', starting_stats = { " << stats << "} })\n"
+        << "Engine.CreateGrowthPattern({ id = 'x', name = 'X', growth_rates = { " << rates << "} })\n";
+    engine::Engine game;
+    game.load_data_files(dir.string());
+    fs::remove_all(dir);
+
+    const auto& data = game.get_data();
+    const auto mob = data.mobs.get("x");
+    const auto partial = data.mobs.get("partial");
+    const auto item = data.items.get("x");
+    const auto race = data.races.get("x");
+    const auto cls = data.classes.get("x");
+    const auto growth = data.growth.get("x");
+    if (!mob || !mob->base_stats || !partial || !partial->base_stats || !item || !race || !cls || !growth) {
+        check(false, "stat data is loaded");
+        return;
+    }
+    value = 20;
+    for (const auto& info : engine::CORE_STATS) {
+        const std::string key = info.key;
+        check(mob->base_stats->get_stat(info.stat) == value, "mob reads " + key);
+        check(item->stat_bonuses[info.stat] == value, "item reads " + key);
+        check(race->stat_modifiers[info.stat] == value, "race reads " + key);
+        check(cls->starting_stats[info.stat] == value, "class reads " + key);
+        check(growth->growth_rates[info.stat] == static_cast<float>(value) / 64.0F, "growth pattern reads " + key);
+        ++value;
+    }
+    check(partial->base_stats->get_stat(engine::CoreStat::STRENGTH) == 100, "mob stat is clamped");
+    check(partial->base_stats->get_stat(engine::CoreStat::DEXTERITY) == 10, "missing mob stat keeps the baseline");
+    check(partial->base_stats->get_max_resource(engine::ResourcePool::HEALTH) == 300, "mob health follows its stats");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -364,6 +442,8 @@ int main(int argc, char** argv) {
         else if (name == "create_item") create_item();
         else if (name == "player_setup") player_setup();
         else if (name == "level_up_in_combat") level_up_in_combat();
+        else if (name == "level_up_roll_order") level_up_roll_order();
+        else if (name == "lua_stat_tables") lua_stat_tables();
         else check(false, "unknown test '" + std::string(name) + "'");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAILED: unexpected exception: %s\n", e.what());

@@ -139,10 +139,7 @@ int sum_stat_bonus(const entt::registry& reg,
     for (const auto& [_slot, entity] : equip.slots) {
         auto tmpl = resolve_template(reg, items, entity);
         if (!tmpl) continue;
-        auto it = tmpl->stat_bonuses.find(stat);
-        if (it != tmpl->stat_bonuses.end()) {
-            total += it->second;
-        }
+        total += tmpl->stat_bonuses[stat];
     }
     return total;
 }

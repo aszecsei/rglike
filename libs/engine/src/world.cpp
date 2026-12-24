@@ -8,7 +8,6 @@
 #include <utility>
 #include <algorithm>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace engine {
@@ -316,7 +315,7 @@ void World::award_experience(entt::entity actor, int amount) {
     stats->add_experience(amount);
     while (stats->experience >= stats->experience_to_next_level) {
         stats->level_up();
-        std::unordered_map<CoreStat, int> increases;
+        StatArray<int> increases;
         if (pattern) increases = pattern->apply_level_up(*stats, rng_);
         if (!is_player) continue;
 
@@ -324,9 +323,11 @@ void World::award_experience(entt::entity actor, int amount) {
             .color(ftxui::Color::YellowLight).bold()
             .text("You reach level " + std::to_string(stats->level) + "!")
             .log();
-        for (const auto& [stat, delta] : increases) {
+        for (const auto& info : CORE_STATS) {
+            const int delta = increases[info.stat];
+            if (delta == 0) continue;
             game_log_.entry().color(ftxui::Color::YellowLight)
-                .text("  " + std::string(get_stat_name(stat)) + " +" + std::to_string(delta))
+                .text("  " + std::string(info.name) + " +" + std::to_string(delta))
                 .log();
         }
     }

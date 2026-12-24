@@ -6,7 +6,6 @@
 #include <ftxui/screen/color.hpp>
 #include <optional>
 #include <string>
-#include <unordered_map>
 
 namespace engine {
 
@@ -58,7 +57,7 @@ struct Item {
     // all worn equipment by equipment.h helpers and consumed by combat.
     // Resource pool maxes (HP, mana, etc.) still derive from base stats
     // for now — see the note in AttackAction.
-    std::unordered_map<CoreStat, int> stat_bonuses;
+    StatArray<int> stat_bonuses;
 };
 
 using ItemRegistry = Registry<Item>;

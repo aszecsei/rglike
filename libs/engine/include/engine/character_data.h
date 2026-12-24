@@ -16,7 +16,7 @@ struct Race {
     std::string description;
 
     // Base stat modifiers (applied to starting stats)
-    std::unordered_map<CoreStat, int> stat_modifiers;
+    StatArray<int> stat_modifiers;
 
     Race() = default;
 };
@@ -31,7 +31,7 @@ struct CharacterClass {
     std::string growth_pattern_id;
 
     // Starting stat bonuses (in addition to race)
-    std::unordered_map<CoreStat, int> starting_stats;
+    StatArray<int> starting_stats;
 
     // Items the character begins wearing. Keys are physical slots, so
     // rings explicitly target ring_1 / ring_2. Each value is an Item
@@ -67,14 +67,14 @@ inline Stats build_initial_stats(const CharacterCreationData& /*data*/,
     Stats stats;  // Baseline 10s, resources filled.
 
     if (race) {
-        for (const auto& [stat, modifier] : race->stat_modifiers) {
-            stats.modify_stat(stat, modifier);
+        for (const auto& info : CORE_STATS) {
+            stats.modify_stat(info.stat, race->stat_modifiers[info.stat]);
         }
     }
 
     if (cls) {
-        for (const auto& [stat, bonus] : cls->starting_stats) {
-            stats.modify_stat(stat, bonus);
+        for (const auto& info : CORE_STATS) {
+            stats.modify_stat(info.stat, cls->starting_stats[info.stat]);
         }
     }
 
