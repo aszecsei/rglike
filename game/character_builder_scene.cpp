@@ -4,6 +4,8 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <sstream>
+#include <string>
+#include <utility>
 
 using namespace ftxui;
 
@@ -38,38 +40,23 @@ void CharacterBuilderScene::update() {
 
 void CharacterBuilderScene::setup_ui() {
     // Name input
-    name_input_ = Input(&name_text_, "Enter your name...");
-
-    // Wrap name input in a panel with focus tracking
+    auto name_options = InputOption::Default();
+    name_options.multiline = false;
+    name_options.on_change = [this] { error_text_.clear(); };
+    name_input_ = Input(&name_text_, "Enter your name...", name_options);
     name_panel_ = Container::Vertical({name_input_});
-    name_panel_ = CatchEvent(name_panel_, [this]([[maybe_unused]] const Event& event) {
-        if (name_panel_->Focused()) { focused_panel_ = FocusedPanel::NAME; }
-        return false;
-    });
 
     // Gender selector
     gender_selector_ = Radiobox(&gender_options_, &gender_index_);
     gender_panel_ = Container::Vertical({gender_selector_});
-    gender_panel_ = CatchEvent(gender_panel_, [this]([[maybe_unused]] const Event& event) {
-        if (gender_panel_->Focused()) { focused_panel_ = FocusedPanel::GENDER; }
-        return false;
-    });
 
     // Race selector
     race_selector_ = Radiobox(&race_names_, &race_index_);
     race_panel_ = Container::Vertical({race_selector_});
-    race_panel_ = CatchEvent(race_panel_, [this]([[maybe_unused]] const Event& event) {
-        if (race_panel_->Focused()) { focused_panel_ = FocusedPanel::RACE; }
-        return false;
-    });
 
     // Class selector
     class_selector_ = Radiobox(&class_names_, &class_index_);
     class_panel_ = Container::Vertical({class_selector_});
-    class_panel_ = CatchEvent(class_panel_, [this]([[maybe_unused]] const Event& event) {
-        if (class_panel_->Focused()) { focused_panel_ = FocusedPanel::CLASS; }
-        return false;
-    });
 
     // Finish button
     finish_button_ = Button("Start Game", [this] {
@@ -91,6 +78,8 @@ void CharacterBuilderScene::setup_ui() {
 
 Component CharacterBuilderScene::get_component() {
     return Renderer(main_container_, [this] {
+        update_focused_panel();
+
         // Title
         auto title = text("Character Creation") | bold | center;
 
@@ -144,9 +133,13 @@ Component CharacterBuilderScene::get_component() {
                           }) |
                           flex;
 
-        auto input_panels =
-            vbox({top_row, separator(), bottom_row, separator(), finish_button_->Render() | center}
-            );
+        Elements input_rows = {
+            top_row, separator(), bottom_row, separator(), finish_button_->Render() | center
+        };
+        if (!error_text_.empty()) {
+            input_rows.push_back(text(error_text_) | color(Color::Red) | center);
+        }
+        auto input_panels = vbox(std::move(input_rows));
 
         // Info panel on the right
         std::string info_text = get_info_text_for_panel(focused_panel_);
@@ -269,19 +262,24 @@ void CharacterBuilderScene::update_focused_panel() {
 }
 
 void CharacterBuilderScene::finish_character_creation() {
+    const auto refuse = [this](const std::string& reason) {
+        error_text_ = reason;
+        get_engine()->get_logger()->warn(reason);
+    };
+
     // Validate all fields
     if (name_text_.empty()) {
-        get_engine()->get_logger()->warn("Name cannot be empty");
+        refuse("Enter a name to start the game.");
         return;
     }
 
     if (static_cast<size_t>(race_index_) >= race_ids_.size()) {
-        get_engine()->get_logger()->warn("Must select a valid race");
+        refuse("Select a race to start the game.");
         return;
     }
 
     if (static_cast<size_t>(class_index_) >= class_ids_.size()) {
-        get_engine()->get_logger()->warn("Must select a valid class");
+        refuse("Select a class to start the game.");
         return;
     }
 
