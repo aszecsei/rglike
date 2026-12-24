@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.h"
+#include "world.h"
 #include <entt/entt.hpp>
 #include <algorithm>
 
@@ -48,15 +49,11 @@ inline void update_camera_follow(
 }
 
 // Helper function to check if a position has an entity that blocks vision
-inline bool has_vision_blocker(const entt::registry& registry, int x, int y) {
-    auto view = registry.view<Position, BlocksVision>();
-    for (auto entity : view) {
-        const auto& pos = view.get<Position>(entity);
-        if (pos.x == x && pos.y == y) {
-            return true;
-        }
-    }
-    return false;
+inline bool has_vision_blocker(const World& world, int x, int y) {
+    const auto& registry = world.get_registry();
+    return std::ranges::any_of(world.entities_at(x, y), [&](entt::entity entity) {
+        return registry.all_of<BlocksVision>(entity);
+    });
 }
 
 // Viewshed system - updates field-of-view for the player
@@ -64,11 +61,9 @@ inline bool has_vision_blocker(const entt::registry& registry, int x, int y) {
 // and updates the map's visible/revealed arrays.
 // Now also checks for entities with BlocksVision component (like closed doors).
 // Only the player's vision is used to determine what tiles are visible.
-inline void update_viewshed(
-    entt::registry& registry,
-    entt::entity map_entity
-) {
-    auto* map_comp = registry.try_get<MapComponent>(map_entity);
+inline void update_viewshed(World& world) {
+    auto& registry = world.get_registry();
+    auto* map_comp = world.get_map_component();
     if (!map_comp) return;
 
     auto& map = map_comp->map;
@@ -117,7 +112,7 @@ inline void update_viewshed(
                         }
 
                         // Check for entities that block vision (e.g., closed doors)
-                        if (has_vision_blocker(registry, cx, cy)) {
+                        if (has_vision_blocker(world, cx, cy)) {
                             blocked = true;
                             break;
                         }

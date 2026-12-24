@@ -86,12 +86,16 @@ namespace engine::ui {
                     }
                     // If currently visible, render normally
                     else {
-                        // Get entities at this position using World method
-                        if (auto entities = world_.get_entities_at(world_x, world_y); !entities.empty()) {
-                            // Render the entity with highest render_order (last in sorted list)
-                            auto entity = entities.back();
-                            const auto& renderable = registry.get<Renderable>(entity);
-
+                        // Render the entity with the highest render_order
+                        const Renderable* top = nullptr;
+                        for (const auto entity : world_.entities_at(world_x, world_y)) {
+                            const auto* candidate = registry.try_get<Renderable>(entity);
+                            if (candidate && (!top || candidate->render_order > top->render_order)) {
+                                top = candidate;
+                            }
+                        }
+                        if (top) {
+                            const auto& renderable = *top;
                             cell = text(renderable.glyph);
                             if (renderable.fg_color != Color::Default) {
                                 cell |= color(renderable.fg_color);

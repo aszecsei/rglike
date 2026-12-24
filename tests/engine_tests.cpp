@@ -208,16 +208,66 @@ void map_entities() {
     const auto start = world.get_player_position();
     check(start.x == 2 && start.y == 3, "player is at the start position");
 
-    const auto doors = world.get_entities_at(4, 4);
+    const auto doors = world.entities_at(4, 4);
     check(doors.size() == 1 && registry.all_of<engine::Door, engine::BlocksMovement>(doors.front()),
           "door is spawned");
-    const auto rats = world.get_entities_at(5, 5);
+    const auto rats = world.entities_at(5, 5);
     check(rats.size() == 1 &&
               registry.all_of<engine::StatsComponent, engine::FactionComponent, engine::ActionCooldown>(rats.front()),
           "mob is spawned");
-    check(world.get_entities_at(6, 6).empty(), "unknown spawn is skipped");
+    check(world.entities_at(6, 6).empty(), "unknown spawn is skipped");
     check(world.spawn_mob("door", {1, 1}) == entt::null, "a prop is not a mob");
     check(world.spawn_prop("rat", {1, 1}) == entt::null, "a mob is not a prop");
+}
+
+void tile_occupancy() {
+    engine::GameData data;
+    data.mobs.register_item("rat", make_mob("Rat"));
+    data.items.register_item("sword", make_item("sword", engine::ItemSlotKind::MAIN_HAND));
+    engine::Prop door;
+    door.glyph = "+";
+    door.blocks_movement = true;
+    door.open_glyph = "'";
+    data.props.register_item("door", door);
+
+    engine::Terrain floor;
+    floor.passable = true;
+    engine::World world(data, engine::MapBuilderState(10, 10), 1);
+    world.fill_rect(0, 0, 10, 10, floor);
+    auto& registry = world.get_registry();
+    const auto player = world.get_player_entity();
+
+    // A mob must not be able to step onto the player.
+    check(world.blocker_at(0, 0) == player, "the player blocks their tile");
+    check(!world.is_passable(0, 0), "the player's tile is not passable");
+    const auto rat = world.spawn_mob("rat", {1, 0});
+    world.queue_action(std::make_unique<engine::MoveAction>(rat, -1, 0));
+    world.process_next_action();
+    check(world.blocker_at(1, 0) == rat, "the mob stays off the player's tile");
+
+    world.queue_action(std::make_unique<engine::MoveAction>(rat, 1, 0));
+    world.process_next_action();
+    check(world.entities_at(1, 0).empty() && world.blocker_at(2, 0) == rat, "a move changes the tile");
+
+    const auto sword = world.spawn_ground_item("sword", 2, 0);
+    check(world.entities_at(2, 0).size() == 2, "a tile can hold a mob and an item");
+    world.move_entity(sword, 5, 5);
+    check(world.blocker_at(5, 5) == entt::null && world.is_passable(5, 5), "items do not block");
+
+    // Bump a door open, then close it only once its tile is clear.
+    const auto door_entity = world.spawn_prop("door", {0, 1});
+    const auto run = [&](std::unique_ptr<engine::Action> action) {
+        world.queue_action(std::move(action));
+        while (world.has_queued_actions()) world.process_next_action();
+    };
+    run(std::make_unique<engine::MoveAction>(player, 0, 1));
+    check(world.blocker_at(0, 0) == player && world.is_passable(0, 1), "a bump opens the door");
+    world.move_entity(sword, 0, 1);
+    run(std::make_unique<engine::CloseDoorAction>(player, 0, 1));
+    check(registry.get<engine::Door>(door_entity).is_open, "an item keeps the door open");
+    world.move_entity(sword, 5, 5);
+    run(std::make_unique<engine::CloseDoorAction>(player, 0, 1));
+    check(world.blocker_at(0, 1) == door_entity, "a clear door closes");
 }
 
 void create_item() {
@@ -310,6 +360,7 @@ int main(int argc, char** argv) {
         else if (name == "item_references") item_references();
         else if (name == "logger_has_no_console") logger_has_no_console();
         else if (name == "map_entities") map_entities();
+        else if (name == "tile_occupancy") tile_occupancy();
         else if (name == "create_item") create_item();
         else if (name == "player_setup") player_setup();
         else if (name == "level_up_in_combat") level_up_in_combat();

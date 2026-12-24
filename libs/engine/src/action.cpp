@@ -12,10 +12,24 @@
 
 namespace engine {
 
+namespace {
+
+// First entity on a tile that has all the given components, or entt::null.
+template <typename... Components>
+entt::entity find_at(const World& world, int x, int y) {
+    const auto& registry = world.get_registry();
+    for (const auto entity : world.entities_at(x, y)) {
+        if (registry.all_of<Components...>(entity)) return entity;
+    }
+    return entt::null;
+}
+
+} // namespace
+
 // MoveAction implementation
 ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action>>& action_queue) {
     auto& registry = world.get_registry();
-    auto* pos = registry.try_get<Position>(actor_);
+    const auto* pos = registry.try_get<Position>(actor_);
 
     if (!pos) {
         return {ActionResult::Status::Invalid, 0};
@@ -30,15 +44,10 @@ ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action
         return {ActionResult::Status::Invalid, 0};
     }
 
-    // Check for closed doors at the target position
-    auto door_view = registry.view<Position, Door, BlocksMovement>();
-    for (auto door_entity : door_view) {
-        const auto& door_pos = door_view.get<Position>(door_entity);
-        if (door_pos.x == new_x && door_pos.y == new_y) {
-            // Found a closed door - queue an OpenDoorAction instead
-            action_queue.push(std::make_unique<OpenDoorAction>(actor_, new_x, new_y));
-            return {ActionResult::Status::Alternative, 0};
-        }
+    // Bumping a closed door opens it instead
+    if (find_at<Door, BlocksMovement>(world, new_x, new_y) != entt::null) {
+        action_queue.push(std::make_unique<OpenDoorAction>(actor_, new_x, new_y));
+        return {ActionResult::Status::Alternative, 0};
     }
 
     // Check if the terrain is passable
@@ -50,33 +59,19 @@ ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action
     // faction wants to attack them, swap this move for an AttackAction. Mirrors
     // the door-bump pattern above.
     const auto* actor_faction_comp = registry.try_get<FactionComponent>(actor_);
-    if (actor_faction_comp) {
-        auto combatant_view = registry.view<Position, StatsComponent, FactionComponent>();
-        for (auto target_entity : combatant_view) {
-            if (target_entity == actor_) continue;
-            const auto& target_pos = combatant_view.get<Position>(target_entity);
-            if (target_pos.x != new_x || target_pos.y != new_y) continue;
-
-            const auto& target_faction_comp = combatant_view.get<FactionComponent>(target_entity);
-            auto actor_faction = world.get_data().factions.get(actor_faction_comp->faction_id);
-            if (!actor_faction) break;
-
-            if (actor_faction->get_response_to(target_faction_comp.faction_id) == FactionResponse::ATTACK) {
-                action_queue.push(std::make_unique<AttackAction>(actor_, target_entity));
-                return {ActionResult::Status::Alternative, 0};
-            }
-            break;  // Only one entity can occupy a tile in practice.
+    const auto target = find_at<StatsComponent, FactionComponent>(world, new_x, new_y);
+    if (actor_faction_comp && target != entt::null && target != actor_) {
+        const auto actor_faction = world.get_data().factions.get(actor_faction_comp->faction_id);
+        const auto& target_faction_id = registry.get<FactionComponent>(target).faction_id;
+        if (actor_faction && actor_faction->get_response_to(target_faction_id) == FactionResponse::ATTACK) {
+            action_queue.push(std::make_unique<AttackAction>(actor_, target));
+            return {ActionResult::Status::Alternative, 0};
         }
     }
 
     // Check for entities that block movement
-    auto blocking_view = registry.view<Position, BlocksMovement>();
-    for (auto blocking_entity : blocking_view) {
-        const auto& blocking_pos = blocking_view.get<Position>(blocking_entity);
-        if (blocking_pos.x == new_x && blocking_pos.y == new_y) {
-            // Position is blocked by another entity
-            return {ActionResult::Status::Failure, 0};
-        }
+    if (world.blocker_at(new_x, new_y) != entt::null) {
+        return {ActionResult::Status::Failure, 0};
     }
 
     // Calculate cooldown cost based on movement type
@@ -84,8 +79,7 @@ ActionResult MoveAction::execute(World& world, std::queue<std::unique_ptr<Action
     int cost = is_diagonal ? constants::MOVE_COST_DIAGONAL : constants::MOVE_COST_ORTHOGONAL;
 
     // Move is valid - execute it
-    pos->x = new_x;
-    pos->y = new_y;
+    world.move_entity(actor_, new_x, new_y);
     return {ActionResult::Status::Success, cost};
 }
 
@@ -99,32 +93,24 @@ std::string MoveAction::description() const {
 ActionResult OpenDoorAction::execute(World& world, [[maybe_unused]] std::queue<std::unique_ptr<Action>>& action_queue) {
     auto& registry = world.get_registry();
 
-    // Find the door at the target position
-    auto door_view = registry.view<Position, Door, BlocksMovement>();
-    for (auto door_entity : door_view) {
-        const auto& door_pos = door_view.get<Position>(door_entity);
-        if (door_pos.x == x_ && door_pos.y == y_) {
-            auto& door = door_view.get<Door>(door_entity);
-
-            // Open the door
-            door.is_open = true;
-
-            // Update the door's renderable to show open state
-            auto* renderable = registry.try_get<Renderable>(door_entity);
-            if (renderable) {
-                renderable->glyph = door.open_glyph;
-            }
-
-            // Remove blocking components when door is opened
-            registry.remove<BlocksMovement>(door_entity);
-            registry.remove<BlocksVision>(door_entity);
-
-            return {ActionResult::Status::Success, constants::ACTION_COST_OPEN_DOOR};
-        }
+    const auto door_entity = find_at<Door, BlocksMovement>(world, x_, y_);
+    if (door_entity == entt::null) {
+        return {ActionResult::Status::Invalid, 0};
     }
 
-    // No door found at this position
-    return {ActionResult::Status::Invalid, 0};
+    auto& door = registry.get<Door>(door_entity);
+    door.is_open = true;
+
+    // Update the door's renderable to show open state
+    if (auto* renderable = registry.try_get<Renderable>(door_entity)) {
+        renderable->glyph = door.open_glyph;
+    }
+
+    // Remove blocking components when door is opened
+    registry.remove<BlocksMovement>(door_entity);
+    registry.remove<BlocksVision>(door_entity);
+
+    return {ActionResult::Status::Success, constants::ACTION_COST_OPEN_DOOR};
 }
 
 std::string OpenDoorAction::description() const {
@@ -138,44 +124,34 @@ ActionResult CloseDoorAction::execute(World& world, [[maybe_unused]] std::queue<
     auto& registry = world.get_registry();
 
     // Find an open door at the target position
-    auto door_view = registry.view<Position, Door>();
-    for (auto door_entity : door_view) {
-        const auto& door_pos = door_view.get<Position>(door_entity);
-        auto& door = door_view.get<Door>(door_entity);
-
-        if (door_pos.x == x_ && door_pos.y == y_ && door.is_open) {
-            // Check if any entity is standing on the door
-            auto entity_view = registry.view<Position>();
-            for (auto entity : entity_view) {
-                // Skip the door entity itself
-                if (entity == door_entity) continue;
-
-                const auto& pos = entity_view.get<Position>(entity);
-                if (pos.x == x_ && pos.y == y_) {
-                    // Can't close door with entity in the way
-                    return {ActionResult::Status::Failure, 0};
-                }
-            }
-
-            // Close the door (using mutable reference obtained from view)
-            door.is_open = false;
-
-            // Update the door's renderable to show closed state
-            auto* renderable = registry.try_get<Renderable>(door_entity);
-            if (renderable) {
-                renderable->glyph = door.closed_glyph;
-            }
-
-            // Add blocking components back
-            registry.emplace<BlocksMovement>(door_entity);
-            registry.emplace<BlocksVision>(door_entity);
-
-            return {ActionResult::Status::Success, constants::ACTION_COST_CLOSE_DOOR};
-        }
+    const auto entities = world.entities_at(x_, y_);
+    const auto it = std::ranges::find_if(entities, [&](entt::entity entity) {
+        const auto* door = registry.try_get<Door>(entity);
+        return door && door->is_open;
+    });
+    if (it == entities.end()) {
+        return {ActionResult::Status::Invalid, 0};
     }
 
-    // No open door found at this position
-    return {ActionResult::Status::Invalid, 0};
+    // Anything else on the tile, even an item, keeps the door open
+    if (entities.size() > 1) {
+        return {ActionResult::Status::Failure, 0};
+    }
+
+    const auto door_entity = *it;
+    auto& door = registry.get<Door>(door_entity);
+    door.is_open = false;
+
+    // Update the door's renderable to show closed state
+    if (auto* renderable = registry.try_get<Renderable>(door_entity)) {
+        renderable->glyph = door.closed_glyph;
+    }
+
+    // Add blocking components back
+    registry.emplace<BlocksMovement>(door_entity);
+    registry.emplace<BlocksVision>(door_entity);
+
+    return {ActionResult::Status::Success, constants::ACTION_COST_CLOSE_DOOR};
 }
 
 std::string CloseDoorAction::description() const {
@@ -451,7 +427,7 @@ ActionResult DropAction::execute(World& world, [[maybe_unused]] std::queue<std::
             inv->slots.erase(it);
             return {ActionResult::Status::Invalid, 0};
         }
-        registry.emplace_or_replace<Position>(carried, actor_pos->x, actor_pos->y);
+        world.move_entity(carried, actor_pos->x, actor_pos->y);
         registry.remove<Carried>(carried);
         if (actor_is_player) {
             std::string name = registry.try_get<NameComponent>(carried)
