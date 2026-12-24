@@ -6,12 +6,13 @@
 
 namespace engine {
 
-class Engine;
+struct GameData;
 
 class LuaBindings {
 public:
-    // Initialize Lua state with all bindings
-    static void initialize(sol::state& lua, Engine* engine, const std::shared_ptr<spdlog::logger>& logger);
+    // Initialize Lua state with all bindings. Scripts register their
+    // definitions in `data`, which must outlive the Lua state.
+    static void initialize(sol::state& lua, GameData& data, const std::shared_ptr<spdlog::logger>& logger);
 
     // Generate Lua type definition file for editor support
     static void generate_type_definitions(const std::string& output_path);

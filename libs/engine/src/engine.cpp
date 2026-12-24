@@ -25,7 +25,7 @@ Engine::Engine() {
     logger_->info("Engine initialized");
 
     // Initialize Lua bindings
-    LuaBindings::initialize(lua_, this, logger_);
+    LuaBindings::initialize(lua_, data_, logger_);
     auto lua_exception_handler = utils::fnptr<int(lua_State*, sol::optional<const std::exception&>, sol::string_view)>(
         [this](lua_State* lua_state, sol::optional<const std::exception&> maybe_exception, sol::string_view description) {
             if (maybe_exception.has_value()) {
@@ -80,22 +80,22 @@ void Engine::load_data_files(const std::string& data_dir) {
 bool Engine::validate_item_references() const {
     bool valid = true;
 
-    for (const auto& mob_id : mob_registry_.get_all_ids()) {
-        const auto mob = mob_registry_.get(mob_id);
+    for (const auto& mob_id : data_.mobs.get_all_ids()) {
+        const auto mob = data_.mobs.get(mob_id);
         if (!mob) continue;
         for (const auto& drop : mob->drops) {
-            if (!item_registry_.has(drop.item_id)) {
+            if (!data_.items.has(drop.item_id)) {
                 logger_->error("Mob '{}': drops unknown item '{}'", mob_id, drop.item_id);
                 valid = false;
             }
         }
     }
 
-    for (const auto& class_id : class_registry_.get_all_ids()) {
-        const auto cls = class_registry_.get(class_id);
+    for (const auto& class_id : data_.classes.get_all_ids()) {
+        const auto cls = data_.classes.get(class_id);
         if (!cls) continue;
         for (const auto& [slot, item_id] : cls->starting_equipment) {
-            const auto item = item_registry_.get(item_id);
+            const auto item = data_.items.get(item_id);
             if (!item) {
                 logger_->error("Class '{}': starting_loadout.{} is unknown item '{}'",
                                class_id, to_string(slot), item_id);
@@ -111,7 +111,7 @@ bool Engine::validate_item_references() const {
             }
         }
         for (const auto& item_id : cls->starting_inventory) {
-            if (!item_registry_.has(item_id)) {
+            if (!data_.items.has(item_id)) {
                 logger_->error("Class '{}': starting_loadout.inventory has unknown item '{}'",
                                class_id, item_id);
                 valid = false;

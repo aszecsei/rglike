@@ -128,14 +128,6 @@ struct StatsComponent : public Stats {
 // immediately on death and only sets a flag on World for the player.
 struct Dead {};
 
-// Tag component: entity crossed an XP threshold and is awaiting growth-pattern
-// application. The scene drains these each frame because applying the growth
-// pattern requires access to the engine's GrowthPatternRegistry, which World
-// is intentionally not coupled to.
-struct PendingLevelUp {
-    int levels = 1;
-};
-
 // Combat stats component - simple combat attributes for entities
 // Used alongside or instead of full StatsComponent for simpler entities
 struct CombatStats {

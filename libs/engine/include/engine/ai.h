@@ -67,12 +67,7 @@ inline void ai_take_turn(World& world, entt::entity actor, WELL512& rng) {
         return;
     }
 
-    const auto* faction_registry = world.get_faction_registry();
-    if (!faction_registry) {
-        world.queue_action(std::make_unique<WaitAction>(actor));
-        return;
-    }
-    auto actor_faction = faction_registry->get(actor_faction_comp->faction_id);
+    const auto actor_faction = world.get_data().factions.get(actor_faction_comp->faction_id);
     if (!actor_faction) {
         world.queue_action(std::make_unique<WaitAction>(actor));
         return;

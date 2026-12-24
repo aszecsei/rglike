@@ -3,7 +3,6 @@
 #include <engine/scene.h>
 #include <engine/world.h>
 #include <engine/character_data.h>
-#include <engine/map_builder.h>
 #include <engine/ui/inventory_panel.h>
 #include <entt/entt.hpp>
 #include <ftxui/component/component.hpp>
@@ -24,10 +23,6 @@ public:
 
 private:
     // Helper methods for initialization
-    std::vector<engine::EntitySpawn> initialize_map();
-    void initialize_player_stats();
-    void initialize_starting_loadout();
-    void spawn_entities(const std::vector<engine::EntitySpawn>& spawns);
     void setup_ui();
     void add_initial_log_messages();
 

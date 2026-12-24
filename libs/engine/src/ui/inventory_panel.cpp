@@ -61,13 +61,12 @@ ItemDisplay describe_entity(const entt::registry& registry, entt::entity e) {
 // nullopt when the entity is stale, lacks an ItemComponent, or the id
 // is not in the registry. Used by the Equip modal to filter rows.
 std::optional<Item> entity_template(const entt::registry& registry,
-                                     const ItemRegistry* item_reg,
+                                     const ItemRegistry& items,
                                      entt::entity e) {
-    if (!item_reg) return std::nullopt;
     if (!registry.valid(e)) return std::nullopt;
     const auto* ic = registry.try_get<ItemComponent>(e);
     if (!ic) return std::nullopt;
-    return item_reg->get(ic->item_id);
+    return items.get(ic->item_id);
 }
 
 // Sort a copy of an inventory's slots by letter for stable rendering.
@@ -85,18 +84,15 @@ std::vector<InventorySlot> sorted_slots(const InventoryComponent& inv) {
 Element render_one_slot(const World& world, const InventorySlot& slot) {
     const auto& registry = world.get_registry();
     if (slot.stack_item_id) {
-        const auto* item_reg = world.get_item_registry();
         std::string name = *slot.stack_item_id;
         std::string glyph = "?";
         Color fg = Color::Default;
         bool bold_glyph = false;
-        if (item_reg) {
-            if (auto tmpl = item_reg->get(*slot.stack_item_id)) {
-                name = tmpl->name;
-                glyph = tmpl->glyph;
-                fg = tmpl->fg_color;
-                bold_glyph = tmpl->bold;
-            }
+        if (auto tmpl = world.get_data().items.get(*slot.stack_item_id)) {
+            name = tmpl->name;
+            glyph = tmpl->glyph;
+            fg = tmpl->fg_color;
+            bold_glyph = tmpl->bold;
         }
         return slot_row(slot.letter, glyph, fg, bold_glyph,
                         name, slot.count, /*stackable=*/true);
@@ -133,7 +129,6 @@ std::vector<Element> render_equippable_rows(const World& world) {
     const auto& registry = world.get_registry();
     const auto player = world.get_player_entity();
     const auto* inv = registry.try_get<InventoryComponent>(player);
-    const auto* item_reg = world.get_item_registry();
     if (!inv || inv->slots.empty()) {
         rows.push_back(text("(no equippable items)") | dim | center);
         return rows;
@@ -141,7 +136,7 @@ std::vector<Element> render_equippable_rows(const World& world) {
     bool any = false;
     for (const auto& slot : sorted_slots(*inv)) {
         if (!slot.unique_item) continue;
-        auto tmpl = entity_template(registry, item_reg, *slot.unique_item);
+        auto tmpl = entity_template(registry, world.get_data().items, *slot.unique_item);
         if (!tmpl || !tmpl->equip_slot) continue;
         rows.push_back(render_one_slot(world, slot));
         any = true;

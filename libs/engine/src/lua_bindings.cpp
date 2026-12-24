@@ -1,5 +1,5 @@
 #include <engine/lua_bindings.h>
-#include <engine/engine.h>
+#include <engine/game_data.h>
 #include <engine/terrain.h>
 #include <engine/mob.h>
 #include <engine/prop.h>
@@ -90,7 +90,7 @@ void register_table_function(sol::table& table, const std::string& table_name,
     });
 }
 
-void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_ptr<spdlog::logger>& logger) {
+void LuaBindings::initialize(sol::state& lua, GameData& data, const std::shared_ptr<spdlog::logger>& logger) {
     // Clear previous documentation
     function_docs.clear();
 
@@ -102,12 +102,12 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
         sol::no_constructor,
         "id", &Faction::id,
         "name", &Faction::name,
-        "SetResponse", [engine, logger](Faction& faction, const std::string& target_faction_id, const std::string& response_str) {
+        "SetResponse", [&data, logger](Faction& faction, const std::string& target_faction_id, const std::string& response_str) {
             auto response = parse_faction_response(response_str, logger, "Faction.SetResponse");
             if (!response) return;
 
             faction.set_response(target_faction_id, *response);
-            engine->get_faction_registry().register_item(faction.id, faction);
+            data.factions.register_item(faction.id, faction);
 
             logger->debug("Set faction '{}' response to '{}': {}", faction.id, target_faction_id, response_str);
         }
@@ -118,7 +118,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateTerrain function in Engine namespace
     register_table_function(engine_table, "Engine", "CreateTerrain",
-        [engine, logger](sol::table terrain_table) {
+        [&data, logger](sol::table terrain_table) {
             std::string id = terrain_table["id"];
             std::string glyph = terrain_table["glyph"];
 
@@ -150,7 +150,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
             terrain.passable = passable;
             terrain.blocks_vision = blocks_vision;
 
-            engine->get_terrain_registry().register_item(id, terrain);
+            data.terrain.register_item(id, terrain);
             logger->debug("Registered terrain '{}' with glyph '{}' (passable={}, blocks_vision={})",
                          id, glyph, passable, blocks_vision);
         },
@@ -162,7 +162,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateMob function in Engine namespace
     register_table_function(engine_table, "Engine", "CreateMob",
-        [engine, logger](sol::table mob_table) {
+        [&data, logger](sol::table mob_table) {
             std::string id = mob_table["id"];
             std::string name = mob_table["name"];
             std::string glyph = mob_table["glyph"];
@@ -281,7 +281,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                              id, name, max_hp, defense, power);
             }
 
-            engine->get_mob_registry().register_item(id, mob);
+            data.mobs.register_item(id, mob);
         },
         "Create a mob type",
         {
@@ -294,7 +294,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
     // prop is treated as a door: spawning attaches a Door component and
     // opening swaps the rendered glyph.
     register_table_function(engine_table, "Engine", "CreateProp",
-        [engine, logger](sol::table prop_table) {
+        [&data, logger](sol::table prop_table) {
             std::string id = prop_table["id"];
             std::string name = prop_table.get_or<std::string>("name", id);
             std::string glyph = prop_table["glyph"];
@@ -322,7 +322,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 prop.open_glyph = *open_glyph_opt;
             }
 
-            engine->get_prop_registry().register_item(id, prop);
+            data.props.register_item(id, prop);
             logger->debug("Registered prop '{}' ({}) glyph='{}' openable={}",
                          id, name, glyph, prop.open_glyph.has_value());
         },
@@ -341,7 +341,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
     // Position/Renderable/NameComponent/ItemComponent. Stackable items merge
     // in inventory by template id.
     register_table_function(engine_table, "Engine", "CreateItem",
-        [engine, logger](sol::table item_table) {
+        [&data, logger](sol::table item_table) {
             std::string id = item_table["id"];
             std::string name = item_table.get_or<std::string>("name", id);
             std::string glyph = item_table["glyph"];
@@ -403,7 +403,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 throw std::runtime_error("CreateItem: two_handed misuse");
             }
 
-            engine->get_item_registry().register_item(id, item);
+            data.items.register_item(id, item);
             logger->debug("Registered item '{}' ({}) glyph='{}' stackable={} "
                          "equip_slot={} two_handed={} dmg={} def={}",
                          id, name, glyph, item.is_stackable,
@@ -425,7 +425,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateFaction function in Engine namespace
     register_table_function(engine_table, "Engine", "CreateFaction",
-        [engine, logger](sol::table faction_table) -> Faction {
+        [&data, logger](sol::table faction_table) -> Faction {
             std::string id = faction_table["id"];
             std::string name = faction_table["name"];
 
@@ -451,7 +451,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 }
             }
 
-            engine->get_faction_registry().register_item(id, faction);
+            data.factions.register_item(id, faction);
             logger->debug("Registered faction '{}' ({})", id, name);
 
             return faction;
@@ -464,7 +464,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateRace function
     register_table_function(engine_table, "Engine", "CreateRace",
-        [engine, logger](sol::table race_table) {
+        [&data, logger](sol::table race_table) {
             std::string id = race_table["id"];
             std::string name = race_table["name"];
             std::string description = race_table.get_or<std::string>("description", "");
@@ -492,7 +492,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 if (auto val = mods.get<sol::optional<int>>("composure")) race.stat_modifiers[CoreStat::COMPOSURE] = *val;
             }
 
-            engine->get_race_registry().register_item(id, race);
+            data.races.register_item(id, race);
             logger->debug("Registered race '{}' ({})", id, name);
         },
         "Create a race",
@@ -503,7 +503,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateClass function
     register_table_function(engine_table, "Engine", "CreateClass",
-        [engine, logger](sol::table class_table) {
+        [&data, logger](sol::table class_table) {
             std::string id = class_table["id"];
             std::string name = class_table["name"];
             std::string description = class_table.get_or<std::string>("description", "");
@@ -576,7 +576,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 }
             }
 
-            engine->get_class_registry().register_item(id, char_class);
+            data.classes.register_item(id, char_class);
             logger->debug("Registered class '{}' ({}) with growth pattern '{}', "
                          "{} equipped items, {} bag items",
                          id, name, growth_pattern_id,
@@ -594,7 +594,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
 
     // Bind CreateGrowthPattern function
     register_table_function(engine_table, "Engine", "CreateGrowthPattern",
-        [engine, logger](sol::table pattern_table) {
+        [&data, logger](sol::table pattern_table) {
             std::string id = pattern_table["id"];
             std::string name = pattern_table["name"];
 
@@ -619,7 +619,7 @@ void LuaBindings::initialize(sol::state& lua, Engine* engine, const std::shared_
                 if (auto val = rates.get<sol::optional<float>>("composure")) pattern.growth_rates[CoreStat::COMPOSURE] = *val;
             }
 
-            engine->get_growth_pattern_registry().register_item(id, pattern);
+            data.growth.register_item(id, pattern);
             logger->debug("Registered growth pattern '{}' ({})", id, name);
         },
         "Create a stat growth pattern for character classes",

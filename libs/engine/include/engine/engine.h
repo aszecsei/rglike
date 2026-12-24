@@ -1,13 +1,7 @@
 #pragma once
 
 #include "scene_manager.h"
-#include "terrain.h"
-#include "mob.h"
-#include "prop.h"
-#include "item.h"
-#include "faction.h"
-#include "growth_pattern.h"
-#include "character_data.h"
+#include "game_data.h"
 #include <ftxui/component/screen_interactive.hpp>
 #include <sol/sol.hpp>
 #include <spdlog/spdlog.h>
@@ -26,7 +20,7 @@ class Scene;
  * - FTXUI screen for terminal rendering
  * - Lua state for data/scripting
  * - Scene manager for game state transitions
- * - Terrain, mob, and faction registries for game data
+ * - Game data (the templates loaded from Lua)
  * - Logging system (file output only: FTXUI owns the terminal)
  *
  * Lifecycle:
@@ -58,14 +52,7 @@ public:
     std::shared_ptr<spdlog::logger> get_logger() { return logger_; }
     SceneManager& get_scene_manager() { return scene_manager_; }
     ftxui::ScreenInteractive* get_screen() { return screen_; }
-    TerrainRegistry& get_terrain_registry() { return terrain_registry_; }
-    MobRegistry& get_mob_registry() { return mob_registry_; }
-    PropRegistry& get_prop_registry() { return prop_registry_; }
-    ItemRegistry& get_item_registry() { return item_registry_; }
-    FactionRegistry& get_faction_registry() { return faction_registry_; }
-    GrowthPatternRegistry& get_growth_pattern_registry() { return growth_pattern_registry_; }
-    RaceRegistry& get_race_registry() { return race_registry_; }
-    CharacterClassRegistry& get_class_registry() { return class_registry_; }
+    [[nodiscard]] const GameData& get_data() const { return data_; }
 
     // When set, every new game uses this seed instead of a random one.
     void set_fixed_seed(std::optional<std::uint32_t> seed) { fixed_seed_ = seed; }
@@ -80,18 +67,11 @@ private:
     // filesystem order.
     [[nodiscard]] bool validate_item_references() const;
 
+    GameData data_;  // Declared before lua_, whose bindings refer to it.
     sol::state lua_;
     std::shared_ptr<spdlog::logger> logger_;
     SceneManager scene_manager_;
     ftxui::ScreenInteractive* screen_ = nullptr;
-    TerrainRegistry terrain_registry_;
-    MobRegistry mob_registry_;
-    PropRegistry prop_registry_;
-    ItemRegistry item_registry_;
-    FactionRegistry faction_registry_;
-    GrowthPatternRegistry growth_pattern_registry_;
-    RaceRegistry race_registry_;
-    CharacterClassRegistry class_registry_;
     std::optional<std::uint32_t> fixed_seed_;
     bool running_ = false;
     bool loaded_ = false;
