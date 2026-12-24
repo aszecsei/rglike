@@ -107,6 +107,15 @@ std::optional<Item> resolve_template(const entt::registry& reg,
 
 } // namespace
 
+std::optional<ItemSlotKind> equip_kind(const entt::registry& reg,
+                                       const ItemRegistry& items,
+                                       const InventorySlot& slot) {
+    // Stackable items are never equippable; the Lua binding rejects them.
+    if (!slot.unique_item) return std::nullopt;
+    const auto tmpl = resolve_template(reg, items, *slot.unique_item);
+    return tmpl ? tmpl->equip_slot : std::nullopt;
+}
+
 int sum_damage_bonus(const entt::registry& reg,
                      const EquipmentComponent& equip,
                      const ItemRegistry& items) {

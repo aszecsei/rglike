@@ -11,6 +11,8 @@
 
 namespace engine {
 
+struct InventorySlot;
+
 // Physical equipment slots an actor wears. RING_1 / RING_2 are distinct
 // because the equipment map needs to hold two rings simultaneously; the
 // item template only declares the slot KIND (RING), not which physical
@@ -73,6 +75,12 @@ struct Equipped {
     entt::entity owner = entt::null;
     EquipmentSlot slot = EquipmentSlot::MAIN_HAND;
 };
+
+// The kind of equipment slot the item in a bag slot fits, or nullopt if it
+// can't be equipped.
+[[nodiscard]] std::optional<ItemSlotKind> equip_kind(const entt::registry& reg,
+                                                      const ItemRegistry& items,
+                                                      const InventorySlot& slot);
 
 // Aggregations used by combat and stat readers. Walk every slot in
 // `equip`, resolve the item entity's template via `ItemRegistry`, and
