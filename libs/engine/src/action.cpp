@@ -319,8 +319,8 @@ ActionResult AttackAction::execute(World& world, [[maybe_unused]] std::queue<std
                         if (auto tmpl = item_reg->get(entry.item_id)) {
                             stackable = tmpl->is_stackable;
                         } else {
-                            // Unknown id — skip silently; the data file is at fault
-                            // and the load-time logger will already have shown errors.
+                            // Engine::validate_item_references rejects unknown
+                            // ids at load time, so this is only a safety net.
                             continue;
                         }
                     }
@@ -635,9 +635,13 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
         return {ActionResult::Status::Failure, constants::ACTION_COST_EQUIP};
     }
 
-    // Evict conflicting items into the bag. Order matters only insofar
-    // as letter assignment depends on which slots are currently free;
-    // since we already confirmed capacity, every push will succeed.
+    // Take the chosen item out of the bag before evicting anything, so a
+    // full bag has a free letter for the item coming back. This invalidates
+    // slot_it.
+    inv->slots.erase(slot_it);
+
+    // Evict conflicting items into the bag. Capacity was confirmed above,
+    // so a letter is always available.
     for (EquipmentSlot evict_slot : evictions) {
         auto it = equip.slots.find(evict_slot);
         if (it == equip.slots.end()) continue;
@@ -646,7 +650,6 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
         registry.remove<Equipped>(evicted);
 
         char letter = allocate_inventory_letter(*inv);
-        // Should never be 0 given the capacity pre-check above.
         InventorySlot returning;
         returning.letter = letter;
         returning.unique_item = evicted;
@@ -659,14 +662,6 @@ ActionResult EquipAction::execute(World& world, [[maybe_unused]] std::queue<std:
         }
     }
 
-    // Move the chosen item from the bag to the equipment slot. The bag
-    // iterator may have been invalidated by the push_back above, so
-    // re-locate by letter.
-    {
-        auto re_it = std::ranges::find_if(inv->slots,
-                                   [this](const InventorySlot& s) { return s.letter == letter_; });
-        if (re_it != inv->slots.end()) inv->slots.erase(re_it);
-    }
     registry.emplace_or_replace<Equipped>(item_entity, Equipped{.owner = actor_, .slot = target_slot});
     equip.slots[target_slot] = item_entity;
 

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BUILD_DIR: build
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir "$BUILD_DIR" --output-on-failure
+
+  static_analysis:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Pinned so that a new tool release can't start failing CI by itself.
+      # Checks are configured in .clang-tidy.
+      - name: Install tools
+        run: |
+          python3 -m venv "$BUILD_DIR/tools"
+          "$BUILD_DIR/tools/bin/pip" install clang-tidy==23.1.8 cppcheck==1.5.3
+
+      - name: Configure
+        run: cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: clang-tidy
+        run: |
+          find "$PWD/game" "$PWD/libs" "$PWD/tests" -name '*.cpp' -print0 |
+            xargs -0 -n 1 -P "$(nproc)" "$BUILD_DIR/tools/bin/clang-tidy" \
+              -p "$BUILD_DIR" --quiet --warnings-as-errors='*'
+
+      - name: cppcheck
+        if: success() || failure()
+        run: |
+          "$BUILD_DIR/tools/bin/cppcheck" --project="$BUILD_DIR/compile_commands.json" \
+            -j "$(nproc)" --quiet --error-exitcode=1 --inline-suppr \
+            --enable=warning,performance,portability \
+            --file-filter="$PWD/game/*" --file-filter="$PWD/libs/*" --file-filter="$PWD/tests/*" \
+            --suppress='*:*/_deps/*'

@@ -3,9 +3,11 @@
 #include <engine/scene.h>
 #include <engine/world.h>
 #include <engine/character_data.h>
+#include <engine/map_builder.h>
 #include <engine/ui/inventory_panel.h>
 #include <entt/entt.hpp>
 #include <ftxui/component/component.hpp>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -22,10 +24,10 @@ public:
 
 private:
     // Helper methods for initialization
-    void initialize_map();
+    std::vector<engine::EntitySpawn> initialize_map();
     void initialize_player_stats();
     void initialize_starting_loadout();
-    void spawn_entities();
+    void spawn_entities(const std::vector<engine::EntitySpawn>& spawns);
     void setup_ui();
     void add_initial_log_messages();
 
@@ -36,6 +38,9 @@ private:
     bool handle_modal_event(const ftxui::Event& event);
 
     engine::CharacterCreationData character_data_;
+    // Drives both town generation and the world's RNG, and is logged so a
+    // game can be reproduced. Declared before world_, which is built from it.
+    uint32_t seed_;
     engine::World world_;
     ftxui::Component component_;
     int log_width_ = 30;

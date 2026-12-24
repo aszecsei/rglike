@@ -35,7 +35,7 @@ struct CharacterClass {
 
     // Items the character begins wearing. Keys are physical slots, so
     // rings explicitly target ring_1 / ring_2. Each value is an Item
-    // template id; missing/unknown ids are logged and skipped at spawn.
+    // template id, checked by Engine::validate_item_references at load.
     std::unordered_map<EquipmentSlot, std::string> starting_equipment;
 
     // Items the character begins with in the bag, in spawn order. Each

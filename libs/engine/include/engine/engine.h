@@ -25,7 +25,7 @@ class Scene;
  * - Lua state for data/scripting
  * - Scene manager for game state transitions
  * - Terrain, mob, and faction registries for game data
- * - Logging system (console + file output)
+ * - Logging system (file output only: FTXUI owns the terminal)
  *
  * Lifecycle:
  * 1. Construct engine (initializes subsystems)
@@ -48,7 +48,8 @@ public:
     void run();
     void shutdown();
 
-    // Load Lua data files from a directory
+    // Load Lua data files from a directory. loaded() is true afterwards only
+    // if every script ran and every item reference resolved.
     void load_data_files(const std::string& data_dir);
 
     sol::state& get_lua_state() { return lua_; }
@@ -67,6 +68,12 @@ public:
     [[nodiscard]] bool loaded() const { return loaded_; }
 
 private:
+    // Check that every item id used by mob drops and class loadouts exists,
+    // and that worn gear fits its slot. Logs each problem and returns false
+    // if there were any. Must run after all scripts, since they load in
+    // filesystem order.
+    [[nodiscard]] bool validate_item_references() const;
+
     sol::state lua_;
     std::shared_ptr<spdlog::logger> logger_;
     SceneManager scene_manager_;

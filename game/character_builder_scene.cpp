@@ -199,7 +199,7 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
             for (const auto& [stat, modifier] : race->stat_modifiers) {
                 if (modifier != 0) {
                     info += "  " + std::string(engine::get_stat_name(stat)) + ": ";
-                    if (modifier > 0) info += "+";
+                    if (modifier > 0) info += '+';
                     info += std::to_string(modifier) + "\n";
                 }
             }
@@ -229,7 +229,7 @@ std::string CharacterBuilderScene::get_info_text_for_panel(FocusedPanel panel) {
                         info += std::to_string(bonus) + "\n";
                     }
                 }
-                info += "\n";
+                info += '\n';
             }
 
             // Show growth rates
