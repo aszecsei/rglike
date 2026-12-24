@@ -52,6 +52,9 @@ private:
     std::vector<std::string> class_ids_;
     std::vector<std::string> class_names_;
 
+    // Why "Start Game" was refused, or empty.
+    std::string error_text_;
+
     // Helper methods
     void setup_ui();
     void update_focused_panel();
